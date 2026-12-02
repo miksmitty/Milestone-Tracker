@@ -16,6 +16,8 @@ Always open the app through `node server.js`: it serves both the page and the CS
 
 **Date log:** every change to an item's dates is added to `date-changes.csv` (see **Date log** below).
 
+**Item changes:** every change to an item, whatever the field, is added to `item-changes.csv` by the server, one row per field changed (an added or deleted item is one row), with who made it. The bottom right of the Gantt shows the latest one: when, which item (click it to go to it on the chart) and what changed; hover it for the 15 before it. **Clear history** empties a workspace's part of it, as it does the date log.
+
 **Backups:** the first time each CSV is saved on a given day, the server copies the day's starting version to `backups/` (e.g. `backups/reports.2026-09-29.csv`), keeping the newest 30 per file. To undo a bad day, copy one back over the CSV and reload.
 
 **Data folder:** the CSVs, the date log, `backups/`, `ids.json` and `attachments/` live next to `server.js` unless `DATA_DIR` names another folder (e.g. `DATA_DIR=/home/data node server.js`). It's created if it doesn't exist; a file that isn't there yet starts empty.
@@ -40,7 +42,7 @@ The app runs on Azure App Service as it is: plain Node 18+, nothing to install.
 1. Create a **Linux** App Service with a Node 18 or later runtime. Set the startup command to `node server.js`. App Service sets `PORT` itself.
 2. Under **Configuration → Application settings**, set `DATA_DIR` to `/home/data`. `/home` is kept across restarts and redeployments; the app's own folder is replaced on each deploy (and is read-only when run from a package).
 3. Keep the instance count at **1** (scale up, not out). Turn on **Always On** so the server isn't stopped when it's idle.
-4. Deploy the repository (zip deploy, GitHub Actions or local Git). To start with existing data, copy the whole data folder into `/home/data` once: the CSVs (with `date-changes.csv`), `ids.json` (the last id given out for each file, so no id is used twice) and the `attachments/` folder (the files attached to meetings), and `backups/` too if What changed should compare with earlier days. Copy it, e.g. through the Kudu console or the SSH session, then restart. If the history that came with them shouldn't carry over (test changes, or data from before the move), clear it before anyone uses the app: in the SSH session, `cd` to the app and run `DATA_DIR=/home/data node server.js --clear-history all`, then restart. Or, with the app running, use **Workspace settings → Every workspace…** (see **Date log**).
+4. Deploy the repository (zip deploy, GitHub Actions or local Git). To start with existing data, copy the whole data folder into `/home/data` once: the CSVs (with `date-changes.csv` and `item-changes.csv`), `ids.json` (the last id given out for each file, so no id is used twice) and the `attachments/` folder (the files attached to meetings), and `backups/` too if What changed should compare with earlier days. Copy it, e.g. through the Kudu console or the SSH session, then restart. If the history that came with them shouldn't carry over (test changes, or data from before the move), clear it before anyone uses the app: in the SSH session, `cd` to the app and run `DATA_DIR=/home/data node server.js --clear-history all`, then restart. Or, with the app running, use **Workspace settings → Every workspace…** (see **Date log**).
 5. `config.json` and the logo are read from the app's own folder, so they travel with the code. On a test instance, add the application setting `APP_ENVIRONMENT` = `Test` so its pages carry a Test band across the top (see **Title, logo and environment**); `APP_VERSION` can carry the build number.
 
 To put it behind a corporate sign-in, turn on App Service **Authentication**. The signed-in user's login ID then arrives on every request (the `X-MS-CLIENT-PRINCIPAL-NAME` header), and `changedBy()` in server.js can return it for the date log.
@@ -55,7 +57,8 @@ On a Windows App Service, IIS holds back the event stream, so pages fall back to
 {
   "title": "Tracker",
   "logo": "logo.png",
-  "environment": "Test"
+  "environment": "Test",
+  "ganttView": "milestones"
 }
 ```
 
@@ -63,6 +66,8 @@ On a Windows App Service, IIS holds back the event stream, so pages fall back to
 - **logo**: an image file (PNG, JPG, SVG, GIF or WebP), as a path relative to `config.json`, or a web address (`https://…`). It replaces the red diamond at the top of the menu, 28px tall and as wide as its shape needs. Leave it empty for the default mark.
 
 - **environment**: a name for this copy of the app, e.g. *Test* or *UAT*. It shows as a coloured band across the top of every page (with the version), beside the app's name in the menu, and in the browser tab (`Dashboard · PLT — Tracker [Test]`), so a test instance is never mistaken for the live one. Leave it empty on the live instance. **environmentColor** (`#rrggbb`) changes the badge's colour from the default amber.
+
+- **ganttView**: which items the Gantt chart shows when it opens: `all` (the default), `milestones` or `tasks` (`top` shows top level only). It sets the chart's **Type** filter, which anyone can still change; **Clear** goes back to it. A different Type shows as a filter, and is kept in the page's address (`type=all` for All).
 
 Since `config.json` travels with the code, an instance can set these itself instead: the `APP_ENVIRONMENT` environment variable overrides `environment` (and `APP_ENVIRONMENT_COLOR` the colour). The app's **version** (from `package.json`, or `APP_VERSION` if the deployment sets one, e.g. a build number or commit) is shown in the band and at the foot of the menu.
 

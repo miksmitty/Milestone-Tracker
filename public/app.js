@@ -654,6 +654,7 @@ function mergeFile(file, text, version, knockOn = new Set()) {
   const { list, conflicts } = merge3(f, f.parse(synced[file].text), f.all(), f.parse(text));
   f.set(list);
   synced[file] = { version, text };
+  if (file === 'milestones') refreshLastChange();
   return conflicts.filter(c => !(c.kind === 'field' && knockOn.has(c.key))).map(c => ({ ...c, file }));
 }
 
@@ -680,6 +681,7 @@ function saveCSV(file, msg, headers = {}) {
         }
         if (!out.ok) throw new Error(out.conflict ? 'others kept changing it at the same time' : out.error || 'server error');
         synced[file] = { version: out.version, text: body };
+        if (file === 'milestones') refreshLastChange();
         if (out.text) { mergeFile(file, out.text, out.version); afterMerge(); } // the server added to it (signed notes)
         break;
       }
@@ -2103,6 +2105,7 @@ function renderGantt() {
   const inRange = (m) => m._e >= state.rangeStart && m._s <= state.rangeEnd;
   const items = dated.filter(inRange);
   renderGanttFilters();
+  refreshLastChange();
   renderOutsideNote(dated.filter(m => !inRange(m)));
 
   const totalDays = Math.max(1, (state.rangeEnd - state.rangeStart) / MS_DAY);
@@ -2738,7 +2741,13 @@ const ganttFilter = { q: '', streams: [], owner: '', type: '', rag: [], late: fa
 const GANTT_SORT_DEFAULT = { streams: 'name', rows: 'packed', dir: 1 }; // streams A–Z, items packed by date
 const ganttSort = { ...GANTT_SORT_DEFAULT };
 
-const ganttFiltered = () => !!(ganttFilter.q.trim() || ganttFilter.streams.length || ganttFilter.owner || ganttFilter.type || ganttFilter.rag.length || ganttFilter.late || ganttFilter.crit);
+// The Type the chart opens on, and goes back to when filters are cleared: config.json's ganttView
+// ("all", "milestones" or "tasks"; "top" for top level only). Any other type shown counts as a filter.
+const GANTT_VIEWS = { all: '', milestones: 'milestone', milestone: 'milestone', tasks: 'task', task: 'task', top: 'top' };
+const ganttDefaultType = () => GANTT_VIEWS[String(APP_CONFIG.ganttView || '').trim().toLowerCase()] ?? '';
+const ganttTypeLabel = (t) => t === 'task' ? T.Tasks : t === 'top' ? T.Tops : t === 'milestone' ? T.Milestones : 'All';
+
+const ganttFiltered = () => !!(ganttFilter.q.trim() || ganttFilter.streams.length || ganttFilter.owner || ganttFilter.type !== ganttDefaultType() || ganttFilter.rag.length || ganttFilter.late || ganttFilter.crit);
 
 function ganttMatches(m) {
   const f = ganttFilter, q = f.q.trim().toLowerCase();
@@ -2752,7 +2761,7 @@ function ganttMatches(m) {
 }
 
 function clearGanttFilters() {
-  Object.assign(ganttFilter, { q: '', streams: [], owner: '', type: '', rag: [], late: false, crit: false });
+  Object.assign(ganttFilter, { q: '', streams: [], owner: '', type: ganttDefaultType(), rag: [], late: false, crit: false });
   document.getElementById('gf-stream-q').value = '';
 }
 
@@ -2854,7 +2863,7 @@ function renderGanttFilters() {
   const chips = [
     f.streams.length && ['streams', f.streams.length > 1 ? 'Streams' : 'Stream', f.streams.map(id => streamName(id) || '(deleted stream)').join(', ')],
     f.owner && ['owner', 'Owner', f.owner],
-    f.type && ['type', 'Type', f.type === 'task' ? T.Tasks : f.type === 'top' ? T.Tops : T.Milestones],
+    f.type !== ganttDefaultType() && ['type', 'Type', ganttTypeLabel(f.type)],
     f.rag.length && ['rag', 'RAG', f.rag.join(', ')],
     f.late && ['late', 'Show', 'Overdue or late starting'],
     f.crit && ['crit', 'Show', 'Critical path'],
@@ -2976,12 +2985,17 @@ function wireGanttFilters() {
   });
   document.getElementById('gf-late').addEventListener('click', () => { ganttFilter.late = !ganttFilter.late; renderGantt(); });
   document.getElementById('gf-crit').addEventListener('click', () => { ganttFilter.crit = !ganttFilter.crit; renderGantt(); });
+  document.getElementById('g-last').addEventListener('click', (e) => {
+    const id = e.target.closest('[data-gl-item]')?.dataset.glItem;
+    if (id) { document.activeElement?.blur(); showItemOnGantt(id); }
+  });
+  setInterval(() => { if (isShown('gantt') && glRows.length) renderLastChange(); }, 60000); // "5 min ago" keeps up
   document.getElementById('gf-clear').addEventListener('click', () => { clearGanttFilters(); renderGantt(); });
   document.getElementById('gf-chips').addEventListener('click', (e) => {
     const k = e.target.closest('[data-unfilter]')?.dataset.unfilter;
     if (!k) return;
     if (k === 'all') clearGanttFilters();
-    else ganttFilter[k] = k === 'rag' || k === 'streams' ? [] : k === 'late' || k === 'crit' ? false : '';
+    else ganttFilter[k] = k === 'rag' || k === 'streams' ? [] : k === 'late' || k === 'crit' ? false : k === 'type' ? ganttDefaultType() : '';
     renderGantt();
   });
   document.getElementById('gs-streams').addEventListener('change', (e) => { ganttSort.streams = e.target.value; saveSort(); });
@@ -7748,6 +7762,8 @@ async function clearWorkspaceHistory(all = false) {
 // Forget the date log and the daily copies loaded so far, and show the page again: after a clear,
 // here or (history-cleared, from the server) in someone else's browser.
 function dropHistory() {
+  glKey = '';
+  glRows = [];
   chHistory = null;
   chCache.clear();
   dlRows = [];
@@ -10494,12 +10510,92 @@ function showItemOnGantt(id) {
   if (!m) return;
   switchView('gantt');
   if (!ganttMatches(m)) clearGanttFilters();
+  if (!ganttMatches(m)) ganttFilter.type = ''; // the default view leaves out its type
   if (collapsedStreams().has(m.stream_id)) toggleStream(m.stream_id, false);
   const d = parseDate(m.start), e = parseDate(m.end);
   if (d < state.rangeStart || e > state.rangeEnd) { autoRange(); }
   renderGantt();
   document.getElementById('gantt-container').focus({ preventScroll: true });
   setKbItem(id);
+}
+
+/* ================= last change, on the Gantt ================= */
+// Bottom right of the Gantt: when an item was last changed, which one (a link to it) and what
+// changed; hovering lists the changes before it. From the server's item change log
+// (item-changes.csv), fetched again whenever the items file has a new version.
+
+let glKey = '', glRows = [], glTimer = 0;
+function refreshLastChange() {
+  clearTimeout(glTimer);
+  glTimer = setTimeout(async () => {
+    if (!isShown('gantt') || !dataLoaded) return;
+    await saveQueue; // so our own latest save is in it
+    const key = `${state.workspaceId}|${synced.milestones?.version || ''}`;
+    if (key !== glKey) {
+      try {
+        const res = await fetch(`api/item-changes?workspace=${encodeURIComponent(state.workspaceId)}&limit=120`, { cache: 'no-store' });
+        if (res.ok) { glRows = (await res.json()).rows || []; glKey = key; }
+      } catch { /* offline: keep what's showing */ }
+    }
+    renderLastChange();
+  }, 250);
+}
+
+const GL_DATES = ['start', 'end', 'baseline_start', 'baseline_end'];
+const glField = (f) => fieldName({ rag: 'status', depends_on: 'deps', stream_id: 'stream', use_case_url: 'use_case_url' }[f] || f);
+function glValue(f, v) {
+  if (!v) return '(blank)';
+  if (GL_DATES.includes(f) && parseDate(v)) return fmtNice(v);
+  if (f === 'stream_id') return streamName(v) || v;
+  if (f === 'parent') return itemById(v)?.ref || v;
+  if (f === 'depends_on') return v.split(/[;,\s]+/).filter(Boolean).map(id => itemById(id)?.ref || id).join(', ');
+  if (f === 'type') return typeLabel(v);
+  return v.length > 60 ? v.slice(0, 60) + '…' : v;
+}
+const glChange = (r) => r.action === 'Added' ? 'Added' : r.action === 'Deleted' ? 'Deleted'
+  : r.field === 'description' ? `${glField(r.field)} edited` : `${glField(r.field)}: ${glValue(r.field, r.from)} → ${glValue(r.field, r.to)}`;
+// Always the date and time (02/Dec/2026, 14:32), with how long ago as its tooltip.
+const glWhen = (iso) => fmtStamp(iso);
+function glAgo(iso) {
+  const mins = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (!(mins >= 0)) return '';
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 1440) return `${Math.round(mins / 60)} h ago`;
+  return `${Math.round(mins / 1440)} days ago`;
+}
+// The log's rows, newest first, as one entry per save of one item.
+function glEntries() {
+  const out = [];
+  for (const r of glRows) {
+    const last = out[out.length - 1];
+    if (last && last.at === r.at && last.item_id === r.item_id) last.rows.push(r);
+    else out.push({ at: r.at, item_id: r.item_id, by: r.by, ref: r.ref, title: r.title, rows: [r] });
+  }
+  return out;
+}
+function glItem(e) {
+  const m = itemById(e.item_id);
+  const label = escAttr([m?.ref ?? e.ref, m?.title ?? e.title].filter(Boolean).join(' ') || `#${e.item_id}`);
+  return m ? `<button type="button" class="link-btn" data-gl-item="${escAttr(e.item_id)}" title="Show it on the chart">${label}</button>` : `<span class="gone" title="No longer in the plan">${label}</span>`;
+}
+function renderLastChange() {
+  const el = document.getElementById('g-last');
+  const entries = glEntries();
+  el.hidden = !entries.length;
+  if (!entries.length) { el.innerHTML = ''; return; }
+  const [e] = entries;
+  const what = glChange(e.rows[0]) + (e.rows.length > 1 ? ` +${e.rows.length - 1} more` : '');
+  const list = entries.slice(0, 15).map(x => `
+    <div class="g-last-entry">
+      <div>${glItem(x)} <span class="g-last-when" title="${escAttr(glAgo(x.at))}">${escAttr(glWhen(x.at))}${x.by ? ` · ${escAttr(x.by)}` : ''}</span></div>
+      <ul>${x.rows.map(r => `<li>${escAttr(glChange(r))}</li>`).join('')}</ul>
+    </div>`).join('');
+  el.innerHTML = `
+    <div class="g-last-pop"><div class="g-last-list" role="list"><h4>Recent changes</h4>${list}</div></div>
+    <div class="g-last-line" tabindex="0" title="">
+      <span>Last updated <b title="${escAttr(glAgo(e.at))}">${escAttr(glWhen(e.at))}</b></span><span>·</span>${glItem(e)}<span>·</span><span class="g-last-what">${escAttr(what)}${e.by ? ` · ${escAttr(e.by)}` : ''}</span>
+    </div>`;
 }
 
 /* ================= date history ================= */
@@ -10666,7 +10762,7 @@ async function downloadPNG() {
   try {
     const legend = document.querySelector('#view-gantt .legend') || document.querySelector('.legend');
     if (legend) {
-      const key = inlineStyles(legend);
+      const key = inlineStyles(legend, (el) => el.id === 'g-last'); // the latest change isn't part of the key
       Object.assign(key.style, { width: w + 'px', height: 'auto', minHeight: '0', maxHeight: 'none', boxSizing: 'border-box', margin: '0', padding: '12px 16px', background: GANTT_THEMES.light.bg, borderTop: `1px solid ${GANTT_THEMES.light.line}` });
       document.body.appendChild(key); // measure the height as laid out
       key.style.position = 'fixed'; key.style.left = '-100000px'; key.style.top = '0';
@@ -13100,6 +13196,7 @@ function readHash() {
   for (const k of ['q', 'owner']) if (q.has(k)) filter[k] = q.get(k);
   if (q.has('stream')) filter.streamNames = q.getAll('stream'); // by name, for readable links; matched once the workspace is known
   if (TYPES.includes(q.get('type'))) filter.type = q.get('type');
+  else if (q.get('type') === 'all') filter.type = '';
   if (q.get('rag')) filter.rag = q.get('rag').split(',').filter(Boolean);
   if (q.get('late') === '1') filter.late = true;
   if (q.get('crit') === '1') filter.crit = true;
@@ -13117,7 +13214,7 @@ function writeHash() {
     if (f.q.trim()) q.set('q', f.q.trim());
     for (const id of f.streams) q.append('stream', streamName(id) || id);
     if (f.owner) q.set('owner', f.owner);
-    if (f.type) q.set('type', f.type);
+    if (f.type !== ganttDefaultType()) q.set('type', f.type || 'all');
     if (f.rag.length) q.set('rag', f.rag.join(','));
     if (f.late) q.set('late', '1');
     if (f.crit) q.set('crit', '1');
@@ -13600,12 +13697,13 @@ function wireEvents() {
 }
 
 // config.json (via the server) sets the app's title and logo. Without it, the defaults stay.
-const APP_CONFIG = { title: 'Tracker', logo: '', environment: '', environmentColor: '', version: '' };
+const APP_CONFIG = { title: 'Tracker', logo: '', environment: '', environmentColor: '', version: '', ganttView: 'all' };
 async function loadConfig() {
   try {
     const res = await fetch('api/config', { cache: 'no-store' });
     if (res.ok) Object.assign(APP_CONFIG, await res.json());
   } catch { /* keep the defaults */ }
+  ganttFilter.type = ganttDefaultType();
   const name = document.getElementById('brand-name');
   name.textContent = APP_CONFIG.title;
   name.hidden = !APP_CONFIG.title;

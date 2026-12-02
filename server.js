@@ -20,7 +20,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = path.resolve(process.env.DATA_DIR || __dirname);
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const CONFIG_FILE = path.join(__dirname, 'config.json');
-const CONFIG_DEFAULTS = { title: 'Tracker', logo: '', environment: '', environmentColor: '' };
+const CONFIG_DEFAULTS = { title: 'Tracker', logo: '', environment: '', environmentColor: '', ganttView: 'all' };
 // What's running: the version from package.json unless the deployment names one (APP_VERSION, e.g.
 // a build number or commit), and the environment (APP_ENVIRONMENT, e.g. "Test") so a test instance
 // can't be mistaken for the live one. Both are shown on the page.
@@ -324,6 +324,71 @@ function auditSave(req, oldText, newText) {
   auditKnown = after;
 }
 
+// Every change to an item, whatever the field, is appended to item-changes.csv: one row per field
+// that a save of milestones.csv changes (an added or deleted item is one row). The Gantt chart shows
+// the latest of these, and a few before it. It compares each save with the file it replaces, so it
+// covers changes made in the app; date-changes.csv remains the full record of dates, edits made
+// outside the app included.
+const CHANGES_FILE = path.join(DATA_DIR, 'item-changes.csv');
+const CHANGES_COLUMNS = ['id', 'at', 'by', 'workspace_id', 'item_id', 'ref', 'title', 'field', 'from', 'to', 'action'];
+let changesNextId = 0; // 0 until read from the file
+function itemRowsFrom(text) {
+  const [header = [], ...rows] = parseCSV(text || '');
+  const keys = header.map(h => h.trim().toLowerCase());
+  const out = new Map();
+  for (const r of rows) {
+    const m = Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? '').trim()]));
+    if (m.id) out.set(m.id, m);
+  }
+  return out;
+}
+function itemChanges(before, after) {
+  const rows = [];
+  const add = (m, field, from, to, action) => rows.push({ workspace_id: m.workspace_id || m.program_id || '', item_id: m.id, ref: m.ref || '', title: m.title || m.name || '', field, from, to, action });
+  for (const [id, m] of after) {
+    const o = before.get(id);
+    if (!o) { add(m, '', '', '', 'Added'); continue; }
+    for (const f of new Set([...Object.keys(o), ...Object.keys(m)])) {
+      if (f === 'id' || (o[f] ?? '') === (m[f] ?? '')) continue;
+      add(m, f, o[f] ?? '', m[f] ?? '', 'Changed');
+    }
+  }
+  for (const [, o] of before) if (!after.has(o.id)) add(o, '', '', '', 'Deleted');
+  return rows;
+}
+function readChanges() {
+  try { return decodeCSV(fs.readFileSync(CHANGES_FILE)); } catch (err) { if (err.code !== 'ENOENT') throw err; return ''; }
+}
+function appendChanges(rows, by) {
+  if (!rows.length) return;
+  if (!changesNextId) {
+    const [header = [], ...old] = parseCSV(readChanges());
+    const col = header.indexOf('id');
+    changesNextId = old.reduce((n, r) => Math.max(n, +r[col] || 0), 0) + 1;
+  }
+  const at = new Date().toISOString();
+  const lines = rows.map(r => CHANGES_COLUMNS.map(k => csvCell(k === 'id' ? changesNextId++ : k === 'at' ? at : k === 'by' ? by : r[k] ?? '')).join(',')).join('\n') + '\n';
+  const fresh = !fs.existsSync(CHANGES_FILE);
+  fs.appendFileSync(CHANGES_FILE, (fresh ? CHANGES_COLUMNS.join(',') + '\n' : '') + lines, 'utf8');
+}
+// A workspace's latest changes, newest first: /api/item-changes?workspace=<id>&limit=<n>.
+function serveItemChanges(req, res) {
+  const q = new URL(req.url, 'http://x').searchParams;
+  const ws = q.get('workspace') || '';
+  const limit = Math.min(Math.max(+q.get('limit') || 50, 1), 500);
+  let rows = [];
+  try {
+    const [header = [], ...all] = parseCSV(readChanges());
+    const out = [];
+    for (let i = all.length - 1; i >= 0 && out.length < limit; i--) {
+      const r = Object.fromEntries(header.map((h, j) => [h, all[i][j] ?? '']));
+      if (!ws || r.workspace_id === ws) out.push(r);
+    }
+    rows = out;
+  } catch (err) { console.error(`Couldn't read the item change log: ${err.message}`); }
+  sendJSON(res, 200, { rows });
+}
+
 // Clearing history — the one time the log is rewritten. For a workspace that's starting afresh
 // (its demo or test data deleted), or for every workspace after a move to a new platform, so what
 // went before stops showing in the Date log and What changed. It has to leave nothing stale behind:
@@ -370,6 +435,15 @@ function clearHistory(workspaceId, req) {
   }));
   for (const [id, m] of mine) auditKnown.set(id, m);
   for (const id of [...auditKnown.keys()]) if (!nowItems.has(id)) auditKnown.delete(id); // nothing remembered for items that aren't there
+
+  // 1b. the item change log: the workspace's rows go (all of them, for every workspace)
+  const changes = readChanges();
+  if (changes) {
+    const [header, ...rows] = parseCSV(changes);
+    const col = header.indexOf('workspace_id'), itemCol = header.indexOf('item_id');
+    const keep = all ? [] : rows.filter(r => r[col] !== workspaceId && !mine.has(r[itemCol]));
+    if (keep.length < rows.length) { keepOriginal(CHANGES_FILE); rewrite(CHANGES_FILE, [header, ...keep]); }
+  }
 
   // 2. the daily copies
   let copies = 0;
@@ -672,7 +746,7 @@ function serveConfig(req, res) {
   const cfg = readConfig();
   const logo = cfg.logo && !isLogoURL(cfg.logo) ? 'api/logo' : cfg.logo;
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify({ title: String(cfg.title ?? ''), logo, environment: String(cfg.environment ?? ''), environmentColor: String(cfg.environmentColor ?? ''), version: APP_VERSION }));
+  res.end(JSON.stringify({ title: String(cfg.title ?? ''), logo, environment: String(cfg.environment ?? ''), environmentColor: String(cfg.environmentColor ?? ''), ganttView: String(cfg.ganttView ?? 'all'), version: APP_VERSION }));
 }
 
 function serveLogo(req, res) {
@@ -742,6 +816,7 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && pathname.endsWith('/api/logo')) return serveLogo(req, res);
   if (req.method === 'GET' && /\/api\/history(\/|$)/.test(pathname)) return serveHistory(pathname, res);
   if (req.method === 'GET' && pathname.endsWith('/api/date-changes')) return serveAudit(res);
+  if (req.method === 'GET' && pathname.endsWith('/api/item-changes')) return serveItemChanges(req, res);
   if (req.method === 'GET' && pathname.endsWith('/api/events')) return serveEvents(req, res);
   if (req.method === 'GET' && pathname.endsWith('/api/versions')) return sendJSON(res, 200, currentVersions());
   if (req.method === 'POST' && pathname.endsWith('/api/ids')) return serveIds(req, res);
@@ -784,6 +859,7 @@ const server = http.createServer((req, res) => {
               if (err2) console.error(`Couldn't save ${path.basename(ds.file)}: ${err2.message}`);
               if (!err2 && ds.audited) {
                 try { auditSave(req, old, body); } catch (err3) { console.error(`Couldn't write the date log: ${err3.message}`); }
+                try { appendChanges(itemChanges(itemRowsFrom(old), itemRowsFrom(body)), changedBy(req)); } catch (err3) { console.error(`Couldn't write the item change log: ${err3.message}`); }
               }
               const version = versionOf(Buffer.from(body, 'utf8'));
               if (!err2) noteVersion(ds, Buffer.from(body, 'utf8'));

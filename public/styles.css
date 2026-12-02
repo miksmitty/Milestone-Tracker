@@ -281,6 +281,29 @@ input[type="range"] { width: 130px; accent-color: var(--accent); }
 .legend-set { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
 .legend-title { font-weight: 700; text-transform: uppercase; font-size: 11px; letter-spacing: .06em; }
 .legend-item { display: flex; align-items: center; gap: 6px; }
+/* the latest change to an item, bottom right of the Gantt; hover for the few before it */
+.g-last { margin-left: auto; position: relative; white-space: nowrap; max-width: 52%; overflow: visible; }
+.g-last-line { display: flex; align-items: baseline; gap: 6px; overflow: hidden; text-overflow: ellipsis; cursor: default; }
+.g-last-line > * { flex: none; }
+.g-last-line .g-last-what { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.g-last .link-btn { font-weight: 600; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.g-last-pop {
+  display: none; position: absolute; right: 0; bottom: 100%; z-index: 30; padding-bottom: 8px;
+  white-space: normal;
+}
+.g-last:hover .g-last-pop, .g-last:focus-within .g-last-pop { display: block; }
+.g-last-list {
+  width: 400px; max-width: calc(100vw - 32px); max-height: 380px; overflow-y: auto;
+  background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 6px 0; font-size: 12.5px;
+}
+.g-last-list h4 { margin: 4px 12px 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.g-last-entry { padding: 6px 12px; border-top: 1px solid var(--border); }
+.g-last-entry:first-of-type { border-top: 0; }
+.g-last-entry .g-last-when { color: var(--muted); font-size: 11.5px; }
+.g-last-entry ul { margin: 2px 0 0; padding-left: 16px; color: var(--muted); }
+.g-last-entry li { overflow-wrap: anywhere; }
+.g-last-entry .gone { color: var(--muted); }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
 
 /* ---------- editor ---------- */
