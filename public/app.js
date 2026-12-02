@@ -13713,7 +13713,6 @@ async function loadConfig() {
     const res = await fetch('api/config', { cache: 'no-store' });
     if (res.ok) Object.assign(APP_CONFIG, await res.json());
   } catch { /* keep the defaults */ }
-  ganttFilter.type = ganttDefaultType();
   const name = document.getElementById('brand-name');
   name.textContent = APP_CONFIG.title;
   name.hidden = !APP_CONFIG.title;
@@ -13768,6 +13767,7 @@ async function loadConfig() {
     return;
   }
   applyWorkspaceChrome();
+  ganttFilter.type = ganttDefaultType(); // now the workspace's own choice is known
   const link = readHash();
   if (link?.filter) applyLinkFilter(link.filter);
   if (link?.view === 'meetings') { setMeetingsMode(link.tab || 'minutes'); if (link.meeting) mtSelId = link.meeting; }
