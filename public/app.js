@@ -2741,10 +2741,12 @@ const ganttFilter = { q: '', streams: [], owner: '', type: '', rag: [], late: fa
 const GANTT_SORT_DEFAULT = { streams: 'name', rows: 'packed', dir: 1 }; // streams A–Z, items packed by date
 const ganttSort = { ...GANTT_SORT_DEFAULT };
 
-// The Type the chart opens on, and goes back to when filters are cleared: config.json's ganttView
-// ("all", "milestones" or "tasks"; "top" for top level only). Any other type shown counts as a filter.
+// The Type the chart opens on, and goes back to when filters are cleared: the workspace's own
+// choice (Workspace settings → Details → Gantt opens on), else config.json's ganttView ("all",
+// "milestones" or "tasks"; "top" for top level only). Any other type shown counts as a filter.
 const GANTT_VIEWS = { all: '', milestones: 'milestone', milestone: 'milestone', tasks: 'task', task: 'task', top: 'top' };
-const ganttDefaultType = () => GANTT_VIEWS[String(APP_CONFIG.ganttView || '').trim().toLowerCase()] ?? '';
+const ganttViewType = (v) => GANTT_VIEWS[String(v || '').trim().toLowerCase()];
+const ganttDefaultType = (wsId = state.workspaceId) => ganttViewType(workspaceById(wsId)?.gantt_view) ?? ganttViewType(APP_CONFIG.ganttView) ?? '';
 const ganttTypeLabel = (t) => t === 'task' ? T.Tasks : t === 'top' ? T.Tops : t === 'milestone' ? T.Milestones : 'All';
 
 const ganttFiltered = () => !!(ganttFilter.q.trim() || ganttFilter.streams.length || ganttFilter.owner || ganttFilter.type !== ganttDefaultType() || ganttFilter.rag.length || ganttFilter.late || ganttFilter.crit);
@@ -7203,7 +7205,7 @@ function wireImport() {
 // with a summary of each; the one being viewed drives the Gantt chart, Items and Reports.
 
 const WORKSPACE_COLUMNS = ['id', 'number', 'name', 'code', 'description', 'owner', 'lead', 'start', 'end', 'status', 'trend',
-  'item_term', 'milestone_term', 'task_term', 'dep_priorities', 'dep_types', 'risk_statuses', 'issue_statuses', 'dep_statuses', 'raid_levels', 'reporting_levels', 'hidden', 'created', 'updated'];
+  'item_term', 'milestone_term', 'task_term', 'dep_priorities', 'dep_types', 'risk_statuses', 'issue_statuses', 'dep_statuses', 'raid_levels', 'reporting_levels', 'gantt_view', 'hidden', 'created', 'updated'];
 const WORKSPACE_FIELDS = WORKSPACE_COLUMNS.slice(1, -2);
 
 function rowsToWorkspaces(rows) {
@@ -7458,6 +7460,7 @@ function openWorkspaceDialog(p) {
   document.getElementById('pg-error').textContent = '';
   refreshDatalists();
   updateTermPreview();
+  f.gantt_view.value = ganttViewType(v.gantt_view) === undefined ? '' : String(v.gantt_view).trim().toLowerCase();
   document.getElementById('workspace-dialog').showModal();
   f.name.focus();
 }
@@ -7674,12 +7677,18 @@ function applyPgStatuses(workspaceId) {
 }
 
 function newWorkspaceDefaults() {
-  return { number: '', name: '', code: '', description: '', owner: '', lead: '', start: '', end: '', status: 'Not Started', trend: '', dep_priorities: '', dep_types: '', risk_statuses: '', issue_statuses: '', dep_statuses: '', raid_levels: '', reporting_levels: '', ...DEFAULT_TERMS };
+  return { number: '', name: '', code: '', description: '', owner: '', lead: '', start: '', end: '', status: 'Not Started', trend: '', dep_priorities: '', dep_types: '', risk_statuses: '', issue_statuses: '', dep_statuses: '', raid_levels: '', reporting_levels: '', gantt_view: '', ...DEFAULT_TERMS };
 }
 
 function updateTermPreview() {
   const f = document.getElementById('workspace-form').elements;
   const t = makeTerms({ item_term: f.item_term.value, milestone_term: f.milestone_term.value, task_term: f.task_term.value });
+  // Gantt opens on: in this workspace's words; blank follows the app's setting
+  const sel = f.gantt_view, keep = sel.value;
+  const appView = { '': 'All', milestone: t.Milestones, task: t.Tasks, top: 'Top level' }[ganttViewType(APP_CONFIG.ganttView) ?? ''];
+  sel.innerHTML = [['', `App default (${appView})`], ['all', 'All'], ['milestones', t.Milestones], ['tasks', t.Tasks], ['top', 'Top level']]
+    .map(([v, label]) => `<option value="${v}">${escAttr(label)}</option>`).join('');
+  sel.value = keep;
   document.getElementById('pg-term-preview').innerHTML =
     `The app will say <b>+ Add ${escAttr(t.item)}</b>, <b>${escAttr(t.Items)}</b> in the menu, and “12 ${escAttr(t.items)} · 4 ${escAttr(t.milestones)} · 8 ${escAttr(t.tasks)}”.`;
 }
@@ -7727,6 +7736,7 @@ async function submitWorkspaceDialog(e) {
   if (p.id === state.workspaceId) {
     T = makeTerms(p);
     useStatuses(p.id);
+    if ('gantt_view' in changedFrom(v, pgOpened)) ganttFilter.type = ganttDefaultType(); // the new default shows now
   }
   applyWorkspaceChrome();
   rerenderCurrentView();

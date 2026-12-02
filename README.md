@@ -67,7 +67,7 @@ On a Windows App Service, IIS holds back the event stream, so pages fall back to
 
 - **environment**: a name for this copy of the app, e.g. *Test* or *UAT*. It shows as a coloured band across the top of every page (with the version), beside the app's name in the menu, and in the browser tab (`Dashboard · PLT — Tracker [Test]`), so a test instance is never mistaken for the live one. Leave it empty on the live instance. **environmentColor** (`#rrggbb`) changes the badge's colour from the default amber.
 
-- **ganttView**: which items the Gantt chart shows when it opens: `all` (the default), `milestones` or `tasks` (`top` shows top level only). It sets the chart's **Type** filter, which anyone can still change; **Clear** goes back to it. A different Type shows as a filter, and is kept in the page's address (`type=all` for All).
+- **ganttView**: which items the Gantt chart shows when it opens, for workspaces that don't choose for themselves: `all` (the default), `milestones` or `tasks` (`top` shows top level only). Each workspace can choose its own in **Workspace settings → Details → Gantt opens on**, which wins over this. It sets the chart's **Type** filter, which anyone can still change; **Clear** goes back to it. A different Type shows as a filter, and is kept in the page's address (`type=all` for All).
 
 Since `config.json` travels with the code, an instance can set these itself instead: the `APP_ENVIRONMENT` environment variable overrides `environment` (and `APP_ENVIRONMENT_COLOR` the colour). The app's **version** (from `package.json`, or `APP_VERSION` if the deployment sets one, e.g. a build number or commit) is shown in the band and at the foot of the menu.
 

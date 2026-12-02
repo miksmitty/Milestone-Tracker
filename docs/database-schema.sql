@@ -9,7 +9,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE workspaces (id INTEGER PRIMARY KEY, number TEXT, name TEXT NOT NULL, code TEXT, description TEXT, owner TEXT, lead TEXT,
   start_date TEXT CHECK (start_date IS NULL OR date(start_date)=start_date), end_date TEXT CHECK (end_date IS NULL OR date(end_date)=end_date),
   rag TEXT, trend TEXT CHECK (trend IN ('Improving','Stable','Declining')), item_term TEXT, milestone_term TEXT, task_term TEXT,
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, CHECK (end_date>=start_date));
+  gantt_view TEXT CHECK (gantt_view IN ('all','milestones','tasks','top')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, CHECK (end_date>=start_date));
 CREATE UNIQUE INDEX ux_ws_name ON workspaces(lower(name)); CREATE UNIQUE INDEX ux_ws_number ON workspaces(number) WHERE number IS NOT NULL;
 CREATE TABLE workspace_options (workspace_id INTEGER NOT NULL REFERENCES workspaces, list_key TEXT NOT NULL, position INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(workspace_id,list_key,position));
 CREATE TABLE workspace_hidden (workspace_id INTEGER NOT NULL REFERENCES workspaces, field TEXT NOT NULL, PRIMARY KEY(workspace_id,field));
