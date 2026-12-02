@@ -18,7 +18,7 @@ Always open the app through `node server.js`: it serves both the page and the CS
 
 **Backups:** the first time each CSV is saved on a given day, the server copies the day's starting version to `backups/` (e.g. `backups/reports.2026-09-29.csv`), keeping the newest 30 per file. To undo a bad day, copy one back over the CSV and reload.
 
-**Data folder:** the CSVs, the date log, `backups/` and `ids.json` live next to `server.js` unless `DATA_DIR` names another folder (e.g. `DATA_DIR=/home/data node server.js`). It's created if it doesn't exist; a file that isn't there yet starts empty.
+**Data folder:** the CSVs, the date log, `backups/`, `ids.json` and `attachments/` live next to `server.js` unless `DATA_DIR` names another folder (e.g. `DATA_DIR=/home/data node server.js`). It's created if it doesn't exist; a file that isn't there yet starts empty.
 
 ## Working together
 
@@ -40,7 +40,7 @@ The app runs on Azure App Service as it is: plain Node 18+, nothing to install.
 1. Create a **Linux** App Service with a Node 18 or later runtime. Set the startup command to `node server.js`. App Service sets `PORT` itself.
 2. Under **Configuration → Application settings**, set `DATA_DIR` to `/home/data`. `/home` is kept across restarts and redeployments; the app's own folder is replaced on each deploy (and is read-only when run from a package).
 3. Keep the instance count at **1** (scale up, not out). Turn on **Always On** so the server isn't stopped when it's idle.
-4. Deploy the repository (zip deploy, GitHub Actions or local Git). To start with existing data, copy the CSVs (and `date-changes.csv`) into `/home/data` once, e.g. through the Kudu console or the SSH session, then restart. If the history that came with them shouldn't carry over (test changes, or data from before the move), clear it before anyone uses the app: in the SSH session, `cd` to the app and run `DATA_DIR=/home/data node server.js --clear-history all`, then restart. Or, with the app running, use **Workspace settings → Every workspace…** (see **Date log**).
+4. Deploy the repository (zip deploy, GitHub Actions or local Git). To start with existing data, copy the whole data folder into `/home/data` once: the CSVs (with `date-changes.csv`), `ids.json` (the last id given out for each file, so no id is used twice) and the `attachments/` folder (the files attached to meetings), and `backups/` too if What changed should compare with earlier days. Copy it, e.g. through the Kudu console or the SSH session, then restart. If the history that came with them shouldn't carry over (test changes, or data from before the move), clear it before anyone uses the app: in the SSH session, `cd` to the app and run `DATA_DIR=/home/data node server.js --clear-history all`, then restart. Or, with the app running, use **Workspace settings → Every workspace…** (see **Date log**).
 5. `config.json` and the logo are read from the app's own folder, so they travel with the code. On a test instance, add the application setting `APP_ENVIRONMENT` = `Test` so its pages carry a Test band across the top (see **Title, logo and environment**); `APP_VERSION` can carry the build number.
 
 To put it behind a corporate sign-in, turn on App Service **Authentication**. The signed-in user's login ID then arrives on every request (the `X-MS-CLIENT-PRINCIPAL-NAME` header), and `changedBy()` in server.js can return it for the date log.
@@ -240,7 +240,7 @@ A series' `cadence` is *Weekly*, *Fortnightly* or *Monthly* (blank for none) and
 - **Get to green plan**: reports at this status must include one
 - **Default**: the status new items start at
 
-Reorder statuses with ↑ ↓, or Alt+↑ / Alt+↓ while typing in a row (the order is used in the key, the RAG buttons and when sorting by RAG), **+ Add status**, remove one with ✕, or **Reset to the standard RAG**. Renaming a status renames it on every item and report in the workspace. Removing a status that's in use asks which status to move those items and reports to. A key preview shows the result before you save, and the workspace's own RAG is chosen from the same list.
+Reorder statuses with ↑ ↓, or Alt+↑ / Alt+↓ while typing in a row (the order is used in the key, the RAG buttons and when sorting by RAG), **+ Add status**, remove one with ✕, or **Reset to the standard RAG**. Renaming a status renames it on every item, report, weekly update and dependency in the workspace. Removing a status that's in use asks which status to move them to. A key preview shows the result before you save, and the workspace's own RAG is chosen from the same list.
 
 RAG options are stored in [statuses.csv](statuses.csv), created the first time a workspace changes them. Workspaces without rows there use the standard five:
 

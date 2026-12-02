@@ -306,10 +306,12 @@ function rowsToItems(rows) {
     seen.add(m.id);
   }
   state.lastId = last;
-  // Items from before workspaces existed (or pointing at a missing one) join the first workspace.
-  const workspaceIds = new Set(state.workspaces.map(p => p.id));
+  // Items from before workspaces existed (no workspace_id) join the first workspace. An item whose
+  // workspace isn't known here is kept as it is: reading a file must depend on nothing but the
+  // file, or a workspace that's still on its way from someone else's save (an undone delete) would
+  // have its items moved into another one, and the next save here would write that down.
   for (const m of items) {
-    if (!workspaceIds.has(m.workspace_id)) m.workspace_id = state.workspaces[0].id;
+    if (!m.workspace_id) m.workspace_id = state.workspaces[0]?.id || '';
     m.status = normaliseStatus(m.status, m.workspace_id);
   }
   // Links only work within a workspace.
@@ -421,10 +423,12 @@ function selectWorkspace(id) {
 const currentWorkspace = () => state.workspaces.find(p => p.id === state.workspaceId);
 const workspaceById = (id) => state.workspaces.find(p => p.id === id);
 
-// Every workspace's records, grouped by workspace (in workspace order) for a stable file.
+// Every workspace's records, grouped by workspace (in workspace order) for a stable file. Records of
+// a workspace not known here (yet) come last.
 function allRecords(current, others) {
   const order = new Map(state.workspaces.map((p, i) => [p.id, i]));
-  return [...others, ...current].sort((a, b) => order.get(a.workspace_id) - order.get(b.workspace_id));
+  const rank = (x) => order.get(x.workspace_id) ?? order.size;
+  return [...others, ...current].sort((a, b) => rank(a) - rank(b));
 }
 const allItems = () => allRecords(state.items, state.otherItems);
 const allReports = () => allRecords(state.reports, state.otherReports);
@@ -968,6 +972,9 @@ async function undoLast() {
   knockOn.clear();
   directEdits.clear();
   const save = { items: () => saveData(`Undone: ${u.label}`, 'Undo'), reports: saveReports, updates: saveUpdates, workspaces: saveWorkspaces, statuses: saveStatuses, streams: saveStreams, raid: saveRaid, raidNotes: saveRaidNotes, meetingSeries: saveSeries, meetings: saveMeetings, actions: saveActions, reportComments: saveComments, freezes: saveFreezes, actionNotes: saveActionNotes, attachments: saveAttachments };
+  // Saved in the order the files depend on each other (workspaces first, notes last), so what's put
+  // back reaches everyone else parents first.
+  changed.sort((a, b) => FILE_NAMES.indexOf(UNDO_FILES[a]) - FILE_NAMES.indexOf(UNDO_FILES[b]));
   await Promise.all(changed.map(k => save[k]('Undone')));
 }
 
@@ -4662,18 +4669,17 @@ const CADENCES = ['Weekly', 'Fortnightly', 'Monthly'];
 const REPORT_COLUMNS = ['id', 'workspace_id', 'item_id', 'cadence', 'period_start', 'period_end', 'status',
   'exec_summary', 'achievements', 'next_steps', 'get_to_green', 'author', 'created', 'updated'];
 
-// Reports saved before workspaces existed take their item's workspace.
+// Reports saved before workspaces existed (no workspace_id) take their item's workspace.
 function rowsToReports(rows, items) {
   if (!rows.length) return [];
   const progOf = new Map(items.map(m => [m.id, m.workspace_id]));
-  const workspaceIds = new Set(state.workspaces.map(p => p.id));
   const header = rows[0].map(h => h.trim().toLowerCase().replace(/[\s-]+/g, '_'));
   const reports = rows.slice(1).map(r => {
     const o = {};
     for (const k of REPORT_COLUMNS) o[k] = (r[colIndex(header, k)] ?? '').trim();
     o.cadence = CADENCES.find(c => c.toLowerCase() === o.cadence.toLowerCase()) || 'Weekly';
     if (o.period_end && !o.period_start) o.period_start = periodStart(o.period_end, o.cadence);
-    if (!workspaceIds.has(o.workspace_id)) o.workspace_id = progOf.get(o.item_id) || state.workspaces[0].id;
+    if (!o.workspace_id) o.workspace_id = progOf.get(o.item_id) || state.workspaces[0]?.id || '';
     o.status = normaliseStatus(o.status, o.workspace_id);
     return o;
   });
@@ -5904,12 +5910,11 @@ const COMMENT_COLUMNS = ['id', 'workspace_id', 'report_id', 'field', 'quote', 's
 function rowsToComments(rows) {
   if (!rows.length) return [];
   const header = rows[0].map(h => h.trim().toLowerCase().replace(/[\s-]+/g, '_'));
-  const ids = new Set(state.workspaces.map(p => p.id));
   return rows.slice(1).map(r => {
     const c = Object.fromEntries(COMMENT_COLUMNS.map(k => [k, (r[header.indexOf(k)] ?? '').trim()]));
     c.resolved = /^(yes|true|1)$/i.test(c.resolved) ? 'yes' : '';
     return c;
-  }).filter(c => ids.has(c.workspace_id) && c.report_id && c.text);
+  }).filter(c => c.workspace_id && c.report_id && c.text);
 }
 function commentsToCSV(list) {
   return [COMMENT_COLUMNS.join(','), ...list.map(c => COMMENT_COLUMNS.map(k => csvEscape(c[k])).join(','))].join('\n') + '\n';
@@ -7453,7 +7458,9 @@ let pgStatusesOpened = []; // the workspace's RAG options when the dialog opened
 
 function statusUsage(workspaceId) {
   const used = {};
-  for (const x of [...allItems(), ...allReports()]) if (x.workspace_id === workspaceId) used[x.status] = (used[x.status] || 0) + 1;
+  // items, reports and weekly updates by their RAG, and dependencies by theirs (a risk or issue has none)
+  for (const x of [...allItems(), ...allReports(), ...state.updates]) if (x.workspace_id === workspaceId) used[x.status] = (used[x.status] || 0) + 1;
+  for (const r of state.raid) if (r.workspace_id === workspaceId && r.rag) used[r.rag] = (used[r.rag] || 0) + 1;
   return used;
 }
 
@@ -7481,7 +7488,7 @@ function renderPgStatuses() {
     <tr class="pg-deleted" data-idx="${i}">
       <td></td>
       <td><i class="pg-swatch" style="background:${r.color}"></i></td>
-      <td colspan="4"><s>${escAttr(r.orig)}</s> is used ${r.used} time${r.used > 1 ? 's' : ''} — move those items and reports to
+      <td colspan="4"><s>${escAttr(r.orig)}</s> is used ${r.used} time${r.used > 1 ? 's' : ''} — move those items, reports, weekly updates and dependencies to
         <select data-replace="${i}">${active.map(a => `<option value="${pgStatuses.indexOf(a)}" ${a === r.replace ? 'selected' : ''}>${escAttr(a.name || '(unnamed)')}</option>`).join('')}</select></td>
       <td><button type="button" class="link-btn" data-undo="${i}">Undo</button></td>
     </tr>` : `
@@ -7616,7 +7623,8 @@ function checkPgStatuses() {
   return null;
 }
 
-// Save the edited list for a workspace and rename/move its items and reports to match.
+// Save the edited list for a workspace and rename/move its items, reports, weekly updates and
+// dependencies to match.
 // Returns which files changed.
 function applyPgStatuses(workspaceId) {
   const active = activePgStatuses();
@@ -7624,14 +7632,19 @@ function applyPgStatuses(workspaceId) {
   for (const r of pgStatuses) if (r.orig != null) rename.set(r.orig, r.deleted ? r.replace.name : r.name);
   let records = false;
   if (isShown('editor')) syncEditorToState(); // don't let the grid write back old names
+  // Everything that holds one of the workspace's RAG options: items, reports, weekly updates (status)
+  // and dependencies (rag).
+  const renamed = (x, k) => {
+    if (x.workspace_id !== workspaceId || !rename.has(x[k]) || rename.get(x[k]) === x[k]) return false;
+    x[k] = rename.get(x[k]);
+    return true;
+  };
   for (const list of [state.items, state.otherItems, state.reports, state.otherReports]) {
-    for (const x of list) {
-      if (x.workspace_id === workspaceId && rename.has(x.status) && rename.get(x.status) !== x.status) {
-        x.status = rename.get(x.status);
-        records = true;
-      }
-    }
+    for (const x of list) if (renamed(x, 'status')) records = true;
   }
+  let updates = false, raid = false;
+  for (const u of state.updates) if (renamed(u, 'status')) updates = true;
+  for (const r of state.raid) if (renamed(r, 'rag')) raid = true;
   const next = active.map((r, i) => ({
     workspace_id: workspaceId, position: i + 1, name: r.name, color: r.color, description: r.description.trim(),
     get_to_green: !!r.get_to_green, is_default: !!r.is_default,
@@ -7643,7 +7656,7 @@ function applyPgStatuses(workspaceId) {
     state.statuses = state.statuses.filter(s => s.workspace_id !== workspaceId);
     if (key(next) !== key(DEFAULT_STATUSES)) state.statuses.push(...next); // the standard list needs no rows
   }
-  return { records, listChanged };
+  return { records, updates, raid, listChanged };
 }
 
 function newWorkspaceDefaults() {
@@ -7688,10 +7701,10 @@ async function submitWorkspaceDialog(e) {
   const st = applyPgStreams(p.id);
   Object.assign(p, changedFrom(v, pgOpened), { updated: new Date().toISOString() });
   const saves = [saveWorkspaces(pgEditing ? 'Workspace saved' : 'Workspace created')];
-  if (depRenamed || st.raid) saves.push(saveRaid());
+  if (depRenamed || st.raid || res.raid) saves.push(saveRaid());
   if (res.listChanged) saves.push(saveStatuses());
   if (st.streams) saves.push(saveStreams());
-  if (st.updates) saves.push(saveUpdates());
+  if (st.updates || res.updates) saves.push(saveUpdates());
   if (res.records || st.items) saves.push(saveData('', 'Workspace settings'), saveReports());
   if (!pgEditing) {
     await Promise.all(saves);
@@ -7816,7 +7829,8 @@ async function deleteWorkspace() {
   applyWorkspaceChrome();
   rerenderCurrentView();
   offerUndo(snap, `Deleted the workspace ${p.name}${lost.length ? ` and its ${lost.join(' and ')}` : ''}`);
-  await Promise.all([saveData(`Workspace deleted: ${p.name}`, 'Workspace deleted'), saveReports(), saveWorkspaces('Workspace deleted'), hadStatuses && saveStatuses(), hadUpdates && saveUpdates(), hadStreams && saveStreams(), hadRaid && saveRaid(), hadNotes && saveRaidNotes(), hadSeries && saveSeries(), hadMeetings && saveMeetings(), hadActions && saveActions(), hadComments && saveComments(), hadActNotes && saveActionNotes(), hadFiles && saveAttachments()]);
+  // What it held goes first (notes before what they're on), the workspace itself last.
+  await Promise.all([hadFiles && saveAttachments(), hadActNotes && saveActionNotes(), hadComments && saveComments(), hadActions && saveActions(), hadMeetings && saveMeetings(), hadSeries && saveSeries(), hadNotes && saveRaidNotes(), hadRaid && saveRaid(), hadUpdates && saveUpdates(), saveReports(), saveData(`Workspace deleted: ${p.name}`, 'Workspace deleted'), hadStreams && saveStreams(), hadStatuses && saveStatuses(), saveWorkspaces('Workspace deleted')]);
 }
 
 function wireWorkspaces() {
@@ -7881,12 +7895,11 @@ const STREAM_COLUMNS = ['id', 'workspace_id', 'name', 'lead', 'trend'];
 function rowsToUpdates(rows) {
   if (!rows.length) return [];
   const header = rows[0].map(h => h.trim().toLowerCase().replace(/[\s-]+/g, '_'));
-  const ids = new Set(state.workspaces.map(p => p.id));
   const out = rows.slice(1).map(r => {
     const o = {};
     for (const k of UPDATE_COLUMNS) o[k] = (r[colIndex(header, k)] ?? '').trim();
     return o;
-  }).filter(u => ids.has(u.workspace_id) && parseDate(u.week_ending));
+  }).filter(u => u.workspace_id && parseDate(u.week_ending));
   let last = Math.max(0, ...out.map(u => (/^\d+$/.test(u.id) ? +u.id : 0)));
   const seen = new Set();
   for (const u of out) {
@@ -7906,12 +7919,11 @@ const nextUpdateId = () => takeId('updates', () => String(Math.max(0, ...state.u
 function rowsToStreams(rows) {
   if (!rows.length) return [];
   const header = rows[0].map(h => h.trim().toLowerCase().replace(/[\s-]+/g, '_'));
-  const ids = new Set(state.workspaces.map(p => p.id));
   const out = rows.slice(1).map(r => {
     const o = {};
     for (const k of STREAM_COLUMNS) o[k] = (r[colIndex(header, k)] ?? '').trim();
     return o;
-  }).filter(l => ids.has(l.workspace_id) && l.name);
+  }).filter(l => l.workspace_id && l.name);
   const seen = new Set();
   return out.filter(l => { if (!/^\d+$/.test(l.id) || seen.has(l.id)) return false; seen.add(l.id); return true; });
 }
@@ -8768,7 +8780,6 @@ const DEP_STATUS_WAS = { open: 'Not started', 'in progress': 'Not started', clos
 function rowsToRaid(rows) {
   if (!rows.length) return [];
   const header = rows[0].map(h => h.trim().toLowerCase().replace(/[\s-]+/g, '_'));
-  const ids = new Set(state.workspaces.map(p => p.id));
   const out = rows.slice(1).map(r => {
     const o = {};
     for (const k of RAID_COLUMNS) o[k] = (r[header.indexOf(k)] ?? '').trim(); // by name only: `status` and `rag` are both columns here
@@ -8784,7 +8795,7 @@ function rowsToRaid(rows) {
       reporting_level: fromList(o.reporting_level, wsList(o.workspace_id, 'reporting_levels')),
       links: [...new Set(o.links.split(';').map(raidLink).filter(Boolean))],
     };
-  }).filter(r => ids.has(r.workspace_id) && r.kind);
+  }).filter(r => r.workspace_id && r.kind);
   let last = Math.max(0, ...out.map(r => (/^\d+$/.test(r.id) ? +r.id : 0)));
   const seen = new Set();
   for (const r of out) {
@@ -8799,9 +8810,8 @@ function raidToCSV(list) {
 function rowsToRaidNotes(rows) {
   if (!rows.length) return [];
   const header = rows[0].map(h => h.trim().toLowerCase().replace(/[\s-]+/g, '_'));
-  const ids = new Set(state.workspaces.map(p => p.id));
   return rows.slice(1).map(r => Object.fromEntries(NOTE_COLUMNS.map(k => [k, (r[header.indexOf(k)] ?? '').trim()])))
-    .filter(n => ids.has(n.workspace_id) && n.raid_id && n.text);
+    .filter(n => n.workspace_id && n.raid_id && n.text);
 }
 function raidNotesToCSV(list) {
   return [NOTE_COLUMNS.join(','), ...list.map(n => NOTE_COLUMNS.map(k => csvEscape(n[k])).join(','))].join('\n') + '\n';
@@ -10720,9 +10730,8 @@ const fileDate = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) && parseDate(v) ? v : rea
 // from those (weekly and fortnightly on the same weekday, monthly on the same day of the month).
 // Each meeting is one of a series, or a one-off.
 function rowsToSeries(rows) {
-  const ids = new Set(state.workspaces.map(p => p.id));
   return readRecords(rows, SERIES_COLUMNS).map(x => ({ ...x, cadence: fromList(x.cadence, MEETING_CADENCES), start: fileDate(x.start) }))
-    .map(x => ({ ...x, cadence: MEETING_CADENCES.includes(x.cadence) ? x.cadence : '' })).filter(x => ids.has(x.workspace_id) && x.name);
+    .map(x => ({ ...x, cadence: MEETING_CADENCES.includes(x.cadence) ? x.cadence : '' })).filter(x => x.workspace_id && x.name);
 }
 const seriesToCSV = (list) => [SERIES_COLUMNS.join(','), ...list.map(x => SERIES_COLUMNS.map(k => csvEscape(x[k])).join(','))].join('\n') + '\n';
 const nextSeriesId = () => takeId('meeting-series', () => String(Math.max(0, ...state.meetingSeries.map(x => +x.id || 0)) + 1));
@@ -10773,9 +10782,8 @@ function seriesFromNames() {
 }
 
 function rowsToMeetings(rows) {
-  const ids = new Set(state.workspaces.map(p => p.id));
   return readRecords(rows, [...MEETING_COLUMNS, 'series']).map(({ series, ...m }) => ({ ...m, date: fileDate(m.date), minutes: tidyMinutes(m.minutes), ...(series && !m.series_id ? { _series: series } : {}) }))
-    .filter(m => ids.has(m.workspace_id));
+    .filter(m => m.workspace_id);
 }
 
 /* ---- minutes from Copilot, Teams, Word and Outlook ---- */
@@ -11033,11 +11041,10 @@ async function readMinutesFile(t, file) {
 const meetingsToCSV = (list) => [MEETING_COLUMNS.join(','), ...list.map(m => MEETING_COLUMNS.map(k => csvEscape(m[k])).join(','))].join('\n') + '\n';
 const DONE_WORDS = /^(done|complete|completed|closed|finished|yes|y|x|✓)$/i;
 function rowsToActions(rows) {
-  const ids = new Set(state.workspaces.map(p => p.id));
   return readRecords(rows, ACTION_COLUMNS).map(a => ({
     ...a, due: fileDate(a.due), status: DONE_WORDS.test(a.status) ? 'Done' : 'Open', description: a.description.replace(/\r\n?/g, '\n'),
     links: [...new Set(a.links.split(';').map(raidLink).filter(Boolean))],
-  })).filter(a => ids.has(a.workspace_id) && a.text);
+  })).filter(a => a.workspace_id && a.text);
 }
 const actionsToCSV = (list) => [ACTION_COLUMNS.join(','), ...list.map(a => ACTION_COLUMNS.map(k => csvEscape(k === 'links' ? a.links.join(';') : a[k])).join(','))].join('\n') + '\n';
 
@@ -11047,13 +11054,11 @@ const actionsToCSV = (list) => [ACTION_COLUMNS.join(','), ...list.map(a => ACTIO
 const ACTION_NOTE_COLUMNS = ['id', 'workspace_id', 'action_id', 'at', 'by', 'text'];
 const ATTACHMENT_COLUMNS = ['id', 'workspace_id', 'meeting_id', 'name', 'file', 'size', 'type', 'at', 'by'];
 function rowsToActionNotes(rows) {
-  const ids = new Set(state.workspaces.map(p => p.id));
-  return readRecords(rows, ACTION_NOTE_COLUMNS).map(n => ({ ...n, text: n.text.replace(/\r\n?/g, '\n') })).filter(n => ids.has(n.workspace_id) && n.action_id && n.text);
+  return readRecords(rows, ACTION_NOTE_COLUMNS).map(n => ({ ...n, text: n.text.replace(/\r\n?/g, '\n') })).filter(n => n.workspace_id && n.action_id && n.text);
 }
 const actionNotesToCSV = (list) => [ACTION_NOTE_COLUMNS.join(','), ...list.map(n => ACTION_NOTE_COLUMNS.map(k => csvEscape(n[k])).join(','))].join('\n') + '\n';
 function rowsToAttachments(rows) {
-  const ids = new Set(state.workspaces.map(p => p.id));
-  return readRecords(rows, ATTACHMENT_COLUMNS).filter(x => ids.has(x.workspace_id) && x.meeting_id && x.file);
+  return readRecords(rows, ATTACHMENT_COLUMNS).filter(x => x.workspace_id && x.meeting_id && x.file);
 }
 const attachmentsToCSV = (list) => [ATTACHMENT_COLUMNS.join(','), ...list.map(x => ATTACHMENT_COLUMNS.map(k => csvEscape(x[k])).join(','))].join('\n') + '\n';
 const nextActionNoteId = () => takeId('action-notes', () => String(Math.max(0, ...state.actionNotes.map(n => +n.id || 0)) + 1));
@@ -12940,21 +12945,25 @@ function palSearch(q) {
   }
   for (const m of allItems()) {
     const p = workspaceById(m.workspace_id);
+    if (!p) continue;
     const s = score(m.ref, m.title, [m.ref, m.title, m.owner, streamName(m.stream_id), m.substream, p?.code, p?.name].join(' ').toLowerCase());
     if (s >= 0) hits.push({ kind: 'item', m, p, s });
   }
   for (const r of state.raid) {
     const p = workspaceById(r.workspace_id);
+    if (!p) continue;
     const s = score(r.ref, r.title, [r.ref, r.title, r.owner, RAID_KINDS[r.kind].one, p?.code, p?.name].join(' ').toLowerCase());
     if (s >= 0) hits.push({ kind: 'raid', r, p, s: s + 0.25 });
   }
   for (const m of state.meetings) { // minutes are searched as full text
     const p = workspaceById(m.workspace_id);
+    if (!p) continue;
     const s = score('', m.title, [m.title, seriesName(m.series_id), m.attendees, m.date, m.date && fmtNice(m.date), mdToText(m.minutes), p?.code, p?.name].join(' ').toLowerCase());
     if (s >= 0) hits.push({ kind: 'meeting', m, p, s: s + 0.3 });
   }
   for (const a of state.actions) {
     const p = workspaceById(a.workspace_id);
+    if (!p) continue;
     const s = score(a.ref, a.text, [a.ref, a.text, a.description, a.owner, a.status, meetingById(a.meeting_id)?.title, p?.code, p?.name].join(' ').toLowerCase());
     if (s >= 0) hits.push({ kind: 'action', a, p, s: s + 0.3 });
   }

@@ -15,7 +15,7 @@ const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3100;
 const PUBLIC_DIR = path.join(__dirname, 'public');
-// Where the CSVs, the date log, backups and ids.json live: next to server.js unless DATA_DIR says
+// Where the CSVs, the date log, backups, ids.json and attachments live: next to server.js unless DATA_DIR says
 // otherwise (on Azure App Service, somewhere under /home, which is kept across deployments).
 const DATA_DIR = path.resolve(process.env.DATA_DIR || __dirname);
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -248,10 +248,15 @@ function dateChanges(before, after, how) {
 
 let auditNextId = 1;
 let auditKnown = null; // the items as the log last saw them: replayed from the log at start-up
+// The highest item id the log mentions. New items get ids above it (see reserveIds), so an item
+// never takes over a deleted one's history, even when ids.json didn't come along with the data.
+let auditMaxItemId = 0;
+const seeItemId = (id) => { if (/^\d+$/.test(String(id))) auditMaxItemId = Math.max(auditMaxItemId, +id); };
 
 function appendAudit(rows) {
   if (!rows.length) return;
   const at = new Date().toISOString();
+  for (const r of rows) seeItemId(r.item_id);
   const lines = rows.map(r => AUDIT_COLUMNS.map(k => csvCell(k === 'id' ? auditNextId++ : k === 'at' ? at : r[k] ?? '')).join(',')).join('\n') + '\n';
   const fresh = !fs.existsSync(AUDIT_FILE);
   fs.appendFileSync(AUDIT_FILE, (fresh ? AUDIT_COLUMNS.join(',') + '\n' : '') + lines, 'utf8');
@@ -285,6 +290,7 @@ function replayAudit(log) {
   const col = Object.fromEntries(header.map((h, i) => [h, i]));
   for (const r of rows) {
     const id = r[col.item_id];
+    seeItemId(id);
     auditNextId = Math.max(auditNextId, +r[col.id] + 1 || 0);
     if (r[col.action] === ACTIONS.deleted) { auditKnown.delete(id); continue; }
     if (!auditKnown.has(id)) auditKnown.set(id, { start: '', end: '', baseline_start: '', baseline_end: '' });
@@ -474,7 +480,8 @@ setInterval(checkFiles, 2000).unref();
 
 // New records get their ids from here, so two people adding at the same moment can't both take the
 // next number. A browser reserves a few at a time (POST /api/ids?file=milestones&n=20). The last
-// id given out per file is kept in ids.json; the next is always above every id in the file too.
+// id given out per file is kept in ids.json; the next is always above every id in the file too
+// (and, for items, every item in the date log).
 const IDS_FILE = path.join(DATA_DIR, 'ids.json');
 const ID_FILES = ['workspaces', 'milestones', 'reports', 'updates', 'streams', 'raid', 'raid-notes', 'meeting-series', 'meetings', 'meeting-actions', 'action-notes', 'meeting-attachments', 'report-comments', 'freezes'];
 function reserveIds(file, n) {
@@ -484,7 +491,8 @@ function reserveIds(file, n) {
   const buf = readDataset(ds);
   const [header = [], ...rows] = buf ? parseCSV(decodeCSV(buf)) : [];
   const col = header.findIndex(h => h.trim().toLowerCase() === 'id');
-  const inFile = Math.max(0, ...rows.map(r => (/^\d+$/.test((r[col] ?? '').trim()) ? +r[col] : 0)));
+  let inFile = Math.max(0, ...rows.map(r => (/^\d+$/.test((r[col] ?? '').trim()) ? +r[col] : 0)));
+  if (file === 'milestones') inFile = Math.max(inFile, auditMaxItemId); // ids the date log has seen too
   const first = Math.max(+issued[file] || 0, inFile) + 1;
   issued[file] = first + n - 1;
   fs.writeFileSync(IDS_FILE, JSON.stringify(issued, null, 2) + '\n');

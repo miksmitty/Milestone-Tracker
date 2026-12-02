@@ -6,7 +6,7 @@ Reviewed 2026-11-24 at `e99ac25`. Covers `server.js`, the data layer in `public/
 
 **The data is ready. The way it is written is not.** Every row fits a strict relational schema today. The obstacles are in behaviour: files are saved one at a time with no transaction, the browser repairs data as it reads it, the server validates nothing, and deletes leave references that foreign keys refuse.
 
-Two of these already lose data with CSVs (findings 1 and 2) and should be fixed before any migration.
+Two of these already lost data with CSVs (findings 1 and 2). Findings 1–4 have since been fixed (2026-12-02); see each one.
 
 ## What was checked
 
@@ -28,7 +28,7 @@ The data is small test data (38 items, 264 reports), so a clean load shows the s
 
 ## Findings
 
-### Fix before migrating
+### Fixed before migrating
 
 **1. Undoing a workspace delete moves its items into another workspace.** *Reproduced; loses data.* Undo saves items before workspaces (`UNDO_KEYS`, `app.js:892`). Another open browser receives items whose workspace it doesn't know, and `rowsToItems` (`app.js:312`) reassigns them to the first workspace. That person's next edit saves it. In the test all 11 items of workspace 2 ended up in workspace 1.
 
@@ -36,9 +36,15 @@ The data is small test data (38 items, 264 reports), so a clean load shows the s
 
 Both share a cause: reading one file depends on the current state of another, and read-time repair or filtering is indistinguishable from a user's edit. Parsing should be pure; repair belongs in the migration.
 
+*Fixed:* reading a file no longer depends on the workspaces loaded. Only rows with no workspace (files from before workspaces) are placed; rows of an unknown workspace are kept as they are, sort last and are left out of Find. Undo saves parents first and deleting a workspace saves it last. Rerun of both tests: workspace 2 comes back intact after undo, and stays empty after a delete.
+
 **3. Renaming a RAG option misses weekly updates and dependencies.** *Reproduced.* `applyPgStatuses` (`app.js:7621`) updates items and reports only. Renaming Red and Amber left 2 updates and 1 dependency on the old names. `statusUsage` (`app.js:7454`) has the same gap, so removing an option in use there isn't caught. Renames would break the `rag` foreign keys.
 
+*Fixed:* renames and usage counts cover weekly updates and dependencies' RAG too, and those files are saved.
+
 **4. `ids.json` and `attachments/` are missing from the deployment steps.** *Reproduced for ids.* README "Deploying to Azure" step 4 copies only CSVs. Without `ids.json` the next item id is 40 rather than 117, so later items inherit the date history of deleted ones (the log names ids up to 90). Without `attachments/`, attachment rows have no file. Sequences must start above the highest of `ids.json`, the table and the date log.
+
+*Fixed:* the deployment steps list the whole data folder, and new item ids also stay above every item the date log mentions, so without `ids.json` the next is 91 rather than 40.
 
 ### Must be designed into the database layer
 
@@ -83,7 +89,7 @@ This is intended, and Undo relies on it. Use **soft delete** (`deleted_at`): ref
 
 ## Suggested order
 
-1. **Fix in CSV form:** findings 1–4. Make parsing pure, and save parents before children.
+1. **Fix in CSV form:** findings 1–4. Done.
 2. **Storage interface:** put the dataset reads and writes, ids, audit and history behind one module, with one schema definition shared by server and browser. CSV stays the first implementation. Add validation, and tests (there are none).
 3. **Change-set API:** one request of inserts, updates and deletes across tables, with row versions. Add soft delete and server-set author and time.
 4. **Database implementation:** schema, sequences, transactions, history, events. Adds the first npm dependency (the driver).
