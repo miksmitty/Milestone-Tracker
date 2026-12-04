@@ -1978,37 +1978,72 @@ function layoutStreams(items, xOf, rm, minX, maxX) {
     stream.lines = wrapText(stream.name, nameW, 14, 700);
     const nameH = stream.lines.length * STREAM_LINE_H + 14;
     if (folded.has(stream.id)) {
-      // folded: a summary of the whole stream, for a high-level view. The top row is its activity:
-      // one bar per run of overlapping tasks, coloured by the worst status in the run, with the
-      // minor milestones as small diamonds on it. Its key milestones (top level ones, or every
-      // milestone if it has none) are labelled with their dates on the rows below.
+      // folded: a summary of the whole stream, for a high-level view that reads on its own (as a
+      // screenshot in a slide). Each sub-stream's tasks become one bar, coloured by its worst
+      // status and labelled with its name and dates (tasks with no sub-stream: a bar per run of
+      // overlapping tasks). Key milestones (top level ones, or every milestone if it has none)
+      // are labelled with their dates; the rest are small diamonds on their sub-stream's bar.
       const all = stream.subs.flatMap(sub => sub.items);
       const ms = all.filter(m => !m._task);
       const key = new Set((ms.some(isTopLevel) ? ms.filter(isTopLevel) : ms).map(m => m.id));
       for (const m of all) { m._row = 0; m._summary = true; m._key = key.has(m.id); }
       stream.collapsed = true;
       stream.count = all.length;
-      stream.runs = taskRuns(all.filter(m => m._task));
-      const keyed = all.filter(m => m._key).sort((a, b) => a._s - b._s);
-      // what already sits on the activity row: the run bars and the minor milestones
-      const busy = [...stream.runs.map(r => [xOf(r.s), xOf(r.e)]), ...all.filter(m => !m._task && !m._key).map(m => [xOf(m._s) - 7, xOf(m._s) + 7])];
-      const rowEnds = [];
-      for (const m of keyed) {
+      stream.runs = [];
+      for (const sub of stream.subs) {
+        const tasks = sub.items.filter(m => m._task);
+        if (!tasks.length) continue;
+        const runs = sub.name
+          ? [{ s: new Date(Math.min(...tasks.map(m => m._s))), e: new Date(Math.max(...tasks.map(m => m._e))), items: tasks, status: worstStatus(tasks) }]
+          : taskRuns(tasks);
+        for (const run of runs) {
+          const first = run.items.reduce((x, m) => (m.start < x ? m.start : x), run.items[0].start);
+          const last = run.items.reduce((x, m) => (m.end > x ? m.end : x), run.items[0].end);
+          const name = sub.name || (run.items.length === 1 ? run.items[0].title : `${run.items.length} ${T.tasks}`);
+          run.sub = sub.name;
+          run.label = `${name} · ${fmtShort(first)} – ${fmtShort(last)}`;
+          stream.runs.push(run);
+        }
+      }
+      stream.runs.sort((a, b) => a.s - b.s);
+      // pack bars and key milestones into rows, each with its label, so no text overlaps
+      const rowSpans = [];
+      const place = (left, right, from = 0) => {
+        let r = from;
+        while (rowSpans[r]?.some(([a, b]) => left - 10 < b && right + 10 > a)) r++;
+        (rowSpans[r] ||= []).push([left, right]);
+        streams.maxRight = Math.max(streams.maxRight, right);
+        return r;
+      };
+      for (const run of stream.runs) {
+        const x1 = xOf(run.s), x2 = xOf(run.e), w = textW(run.label, 11.5, 600);
+        // its sub-stream's minor milestones sit on the bar's row: a label beside it clears them
+        const dots = run.sub ? all.filter(m => !m._task && !m._key && m.substream === run.sub).map(m => xOf(m._s)) : [];
+        let r0 = x2, l0 = x1;
+        for (const x of [...dots].sort((a, b) => a - b)) if (x >= x1 && x - 7 < r0 + 8 + w + 10) r0 = Math.max(r0, x + 7);
+        for (const x of [...dots].sort((a, b) => b - a)) if (x <= x2 && x + 7 > l0 - 8 - w - 10) l0 = Math.min(l0, x - 7);
+        let left = l0, right = r0;
+        if (w + 16 <= x2 - x1 && !dots.some(x => x > x1 && x < x1 + w + 16)) run.side = 'inside';
+        else if (r0 + 8 + w <= maxX - 4 || l0 - 8 - w < minX) { run.side = 'right'; run.lx = r0 + 8; right = r0 + 8 + w; }
+        else { run.side = 'left'; run.lx = l0 - 8; left = l0 - 8 - w; }
+        run.row = place(left, right);
+      }
+      // a minor milestone sits on its sub-stream's bar when it has one
+      for (const m of all.filter(m => !m._task && !m._key)) {
+        const run = stream.runs.find(r => r.sub && r.sub === m.substream);
+        const x = xOf(m._s);
+        if (run) { m._row = run.row; (rowSpans[run.row] ||= []).push([x - 7, x + 7]); } else m._row = place(x - 7, x + 7);
+      }
+      for (const m of all.filter(m => m._key).sort((a, b) => a._s - b._s)) {
         m._tag = [m._tag, fmtShort(m.end)].filter(Boolean).join(' · ');
         m._meta = '';
         const x1 = xOf(m._s), out = fitLabel(m, Infinity, 12.5);
         const rightX = x1 + rm.shapeS + 7, leftX = x1 - rm.shapeS - 7;
         m._title = out.title;
-        let left, right;
-        if (rightX + out.w <= maxX - 4 || leftX - out.w < minX) { m._side = 'right'; m._lx = rightX; left = x1 - rm.shapeS - 3; right = rightX + out.w; }
-        else { m._side = 'left'; m._lx = leftX; left = leftX - out.w; right = x1 + rm.shapeS + 3; }
-        streams.maxRight = Math.max(streams.maxRight, right);
-        if (!busy.some(([a, b]) => left - 10 < b && right + 10 > a)) { busy.push([left, right]); continue; } // on the activity row
-        let r = rowEnds.findIndex(end => left - 10 > end);
-        if (r < 0) { r = rowEnds.length; rowEnds.push(right); } else rowEnds[r] = right;
-        m._row = r + 1;
+        if (rightX + out.w <= maxX - 4 || leftX - out.w < minX) { m._side = 'right'; m._lx = rightX; m._row = place(x1 - rm.shapeS - 3, rightX + out.w); }
+        else { m._side = 'left'; m._lx = leftX; m._row = place(leftX - out.w, x1 + rm.shapeS + 3); }
       }
-      const rows = 1 + rowEnds.length;
+      const rows = Math.max(1, rowSpans.length);
       stream.subs = [{ name: '', lines: [], items: all, rows, collapsed: true, h: Math.max(44, rows * rm.h + rm.pad * 2, nameH + 13) }];
       stream.h = stream.subs[0].h;
       continue;
@@ -2072,9 +2107,13 @@ function taskRuns(tasks) {
     if (last && m._s <= last.e) { last.items.push(m); if (m._e > last.e) last.e = m._e; }
     else runs.push({ s: m._s, e: m._e, items: [m] });
   }
-  const rank = (st) => OFF_TRACK.includes(st) ? 3 + OFF_TRACK.indexOf(st) : isDoneStatus(st) ? 0 : 1;
-  for (const run of runs) run.status = run.items.reduce((a, m) => (rank(m.status) > rank(a) ? m.status : a), run.items[0].status);
+  for (const run of runs) run.status = worstStatus(run.items);
   return runs;
+}
+// The worst status among items: off track first, then anything still open, then done.
+function worstStatus(items) {
+  const rank = (st) => OFF_TRACK.includes(st) ? 3 + OFF_TRACK.indexOf(st) : isDoneStatus(st) ? 0 : 1;
+  return items.reduce((a, m) => (rank(m.status) > rank(a) ? m.status : a), items[0].status);
 }
 
 // Every milestone is a diamond (a top level one also wears a ring, drawn by the caller).
@@ -2235,7 +2274,7 @@ function renderGantt() {
     const nameH = (stream.lines.length - 1) * STREAM_LINE_H;
     const nameY = stream.collapsed ? y + stream.h / 2 + 1 : y + stream.h / 2 + 5;
     toggle.appendChild(svgLines({ x: 26, 'font-size': 14, 'font-weight': 700, fill: G.text }, stream.lines, nameY, STREAM_LINE_H));
-    if (stream.collapsed) toggle.appendChild(svgEl('text', { x: 26, y: nameY + nameH / 2 + 13, 'font-size': 10.5, fill: G.muted }, `Summary · ${stream.count} ${stream.count === 1 ? T.item : T.items}`));
+    if (stream.collapsed) toggle.appendChild(svgEl('text', { x: 26, y: nameY + nameH / 2 + 13, 'font-size': 10.5, fill: G.muted }, streamById(stream.id)?.lead ? `Lead: ${streamById(stream.id).lead}` : `${stream.count} ${stream.count === 1 ? T.item : T.items}`));
     col.appendChild(toggle);
 
     let sy = y;
@@ -2378,17 +2417,19 @@ function renderGantt() {
     }
   }
 
-  // ---- a folded stream's activity: a bar per run of overlapping tasks ----
+  // ---- a folded stream's activity: a labelled bar per sub-stream (or run of tasks) ----
   for (const stream of streams) {
     if (!stream.runs?.length) continue;
-    const sub = stream.subs[0], cy = sub._y + rm.pad + rm.h / 2 - rm.offset, bh = Math.max(8, Math.round(rm.barH * 0.55));
+    const sub = stream.subs[0], bh = rm.barH;
     for (const run of stream.runs) {
+      const cy = sub._y + rm.pad + run.row * rm.h + rm.h / 2 - rm.offset;
       const x1 = xOf(run.s), x2 = xOf(run.e), c = pal(run.status);
-      const bar = svgEl('rect', { x: x1, y: cy - bh / 2, width: Math.max(2, x2 - x1), height: bh, rx: bh / 2, fill: `url(#${gradId(run.status)})`, stroke: c.dark, 'stroke-width': 1, class: 'gantt-run' });
-      const last = run.items.reduce((a, m) => (m.end > a ? m.end : a), run.items[0].end);
-      bar.appendChild(svgEl('title', {}, `${run.items.length} ${run.items.length === 1 ? T.task : T.tasks} · ${fmtShort(run.items[0].start)} – ${fmtShort(last)}`
-        + run.items.map(m => `\n${m.ref ? m.ref + ' ' : ''}${m.title} (${m.status})`).join('')));
-      svg.appendChild(bar);
+      const g = svgEl('g', { class: 'gantt-run' });
+      g.appendChild(svgEl('rect', { x: x1, y: cy - bh / 2, width: Math.max(2, x2 - x1), height: bh, rx: Math.min(5, bh / 3), fill: `url(#${gradId(run.status)})`, stroke: c.dark, 'stroke-width': 1.2, filter: 'url(#ms-shadow)' }));
+      if (run.side === 'inside') g.appendChild(svgEl('text', { x: x1 + 8, y: cy + 4, 'font-size': 11.5, 'font-weight': 600, fill: c.text }, run.label));
+      else g.appendChild(svgEl('text', { x: run.lx, y: cy + 4, 'text-anchor': run.side === 'left' ? 'end' : 'start', 'font-size': 11.5, 'font-weight': 600, fill: G.text, ...halo() }, run.label));
+      g.appendChild(svgEl('title', {}, `${run.label}\n` + run.items.map(m => `${m.ref ? m.ref + ' ' : ''}${m.title} (${m.status})`).join('\n')));
+      svg.appendChild(g);
     }
   }
 
