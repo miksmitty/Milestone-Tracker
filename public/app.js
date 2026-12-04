@@ -1978,74 +1978,7 @@ function layoutStreams(items, xOf, rm, minX, maxX) {
     stream.lines = wrapText(stream.name, nameW, 14, 700);
     const nameH = stream.lines.length * STREAM_LINE_H + 14;
     if (folded.has(stream.id)) {
-      // folded: a summary of the whole stream, for a high-level view that reads on its own (as a
-      // screenshot in a slide). Each sub-stream's tasks become one bar, coloured by its worst
-      // status and labelled with its name and dates (tasks with no sub-stream: a bar per run of
-      // overlapping tasks). Key milestones (top level ones, or every milestone if it has none)
-      // are labelled with their dates; the rest are small diamonds on their sub-stream's bar.
-      const all = stream.subs.flatMap(sub => sub.items);
-      const ms = all.filter(m => !m._task);
-      const key = new Set((ms.some(isTopLevel) ? ms.filter(isTopLevel) : ms).map(m => m.id));
-      for (const m of all) { m._row = 0; m._summary = true; m._key = key.has(m.id); }
-      stream.collapsed = true;
-      stream.count = all.length;
-      stream.runs = [];
-      for (const sub of stream.subs) {
-        const tasks = sub.items.filter(m => m._task);
-        if (!tasks.length) continue;
-        const runs = sub.name
-          ? [{ s: new Date(Math.min(...tasks.map(m => m._s))), e: new Date(Math.max(...tasks.map(m => m._e))), items: tasks, status: worstStatus(tasks) }]
-          : taskRuns(tasks);
-        for (const run of runs) {
-          const first = run.items.reduce((x, m) => (m.start < x ? m.start : x), run.items[0].start);
-          const last = run.items.reduce((x, m) => (m.end > x ? m.end : x), run.items[0].end);
-          const name = sub.name || (run.items.length === 1 ? run.items[0].title : `${run.items.length} ${T.tasks}`);
-          run.sub = sub.name;
-          run.label = `${name} · ${fmtShort(first)} – ${fmtShort(last)}`;
-          stream.runs.push(run);
-        }
-      }
-      stream.runs.sort((a, b) => a.s - b.s);
-      // pack bars and key milestones into rows, each with its label, so no text overlaps
-      const rowSpans = [];
-      const place = (left, right, from = 0) => {
-        let r = from;
-        while (rowSpans[r]?.some(([a, b]) => left - 10 < b && right + 10 > a)) r++;
-        (rowSpans[r] ||= []).push([left, right]);
-        streams.maxRight = Math.max(streams.maxRight, right);
-        return r;
-      };
-      for (const run of stream.runs) {
-        const x1 = xOf(run.s), x2 = xOf(run.e), w = textW(run.label, 11.5, 600);
-        // its sub-stream's minor milestones sit on the bar's row: a label beside it clears them
-        const dots = run.sub ? all.filter(m => !m._task && !m._key && m.substream === run.sub).map(m => xOf(m._s)) : [];
-        let r0 = x2, l0 = x1;
-        for (const x of [...dots].sort((a, b) => a - b)) if (x >= x1 && x - 7 < r0 + 8 + w + 10) r0 = Math.max(r0, x + 7);
-        for (const x of [...dots].sort((a, b) => b - a)) if (x <= x2 && x + 7 > l0 - 8 - w - 10) l0 = Math.min(l0, x - 7);
-        let left = l0, right = r0;
-        if (w + 16 <= x2 - x1 && !dots.some(x => x > x1 && x < x1 + w + 16)) run.side = 'inside';
-        else if (r0 + 8 + w <= maxX - 4 || l0 - 8 - w < minX) { run.side = 'right'; run.lx = r0 + 8; right = r0 + 8 + w; }
-        else { run.side = 'left'; run.lx = l0 - 8; left = l0 - 8 - w; }
-        run.row = place(left, right);
-      }
-      // a minor milestone sits on its sub-stream's bar when it has one
-      for (const m of all.filter(m => !m._task && !m._key)) {
-        const run = stream.runs.find(r => r.sub && r.sub === m.substream);
-        const x = xOf(m._s);
-        if (run) { m._row = run.row; (rowSpans[run.row] ||= []).push([x - 7, x + 7]); } else m._row = place(x - 7, x + 7);
-      }
-      for (const m of all.filter(m => m._key).sort((a, b) => a._s - b._s)) {
-        m._tag = [m._tag, fmtShort(m.end)].filter(Boolean).join(' · ');
-        m._meta = '';
-        const x1 = xOf(m._s), out = fitLabel(m, Infinity, 12.5);
-        const rightX = x1 + rm.shapeS + 7, leftX = x1 - rm.shapeS - 7;
-        m._title = out.title;
-        if (rightX + out.w <= maxX - 4 || leftX - out.w < minX) { m._side = 'right'; m._lx = rightX; m._row = place(x1 - rm.shapeS - 3, rightX + out.w); }
-        else { m._side = 'left'; m._lx = leftX; m._row = place(leftX - out.w, x1 + rm.shapeS + 3); }
-      }
-      const rows = Math.max(1, rowSpans.length);
-      stream.subs = [{ name: '', lines: [], items: all, rows, collapsed: true, h: Math.max(44, rows * rm.h + rm.pad * 2, nameH + 13) }];
-      stream.h = stream.subs[0].h;
+      foldStream(stream, xOf, rm, minX, maxX, nameH, streams);
       continue;
     }
     for (const sub of stream.subs) {
@@ -2096,6 +2029,115 @@ function layoutStreams(items, xOf, rm, minX, maxX) {
     if (stream.h < nameH) { stream.subs.at(-1).h += nameH - stream.h; stream.h = nameH; }
   }
   return streams;
+}
+
+// A folded stream: a summary of the whole stream that reads on its own (as a screenshot in a
+// slide) and stays short however big the stream is. On top, its key milestones (top level ones, or
+// every milestone if it has none) in at most three lanes, labelled with their dates and cut short
+// rather than taking more rows. Below, at the "sub-streams" level, a bar per sub-stream labelled
+// with its name and dates (tasks with no sub-stream: a bar per run of overlapping tasks); at the
+// "milestones" level, one unlabelled strip of the stream's activity. Bars take the worst status of
+// their tasks; the other milestones are small diamonds on them.
+const FOLD_LANES = 3;
+const foldLevel = () => (loadAppPrefs().foldLevel === 'milestones' ? 'milestones' : 'subs');
+function foldStream(stream, xOf, rm, minX, maxX, nameH, streams) {
+  const all = stream.subs.flatMap(sub => sub.items);
+  const ms = all.filter(m => !m._task);
+  const key = new Set((ms.some(isTopLevel) ? ms.filter(isTopLevel) : ms).map(m => m.id));
+  for (const m of all) { m._row = 0; m._summary = true; m._key = key.has(m.id); m._meta = ''; }
+  stream.collapsed = true;
+  stream.count = all.length;
+  const S = rm.shapeS, rowH = Math.max(20, Math.min(rm.h, 24));
+  const grow = (right) => { streams.maxRight = Math.max(streams.maxRight, right); };
+
+  // key milestones: each goes in the lane where its whole label has room, or else the lane that
+  // frees up first; a label then runs only as far as the next diamond in its lane
+  const keyed = all.filter(m => m._key).sort((a, b) => a._s - b._s);
+  const lanes = [];
+  for (const m of keyed) {
+    m._tag = [m._tag, fmtShort(m.end)].filter(Boolean).join(' · ');
+    const x = xOf(m._s), w = fitLabel(m, Infinity, 12.5).w;
+    let lane = lanes.findIndex(l => l.end < x - S - 6);
+    if (lane < 0 && lanes.length < FOLD_LANES) lane = lanes.length;
+    if (lane < 0) lane = lanes.reduce((best, l, i) => (l.end < lanes[best].end ? i : best), 0);
+    (lanes[lane] ||= { end: 0, items: [] }).items.push(m);
+    lanes[lane].end = x + S + 7 + w;
+    m._row = lane;
+  }
+  for (const lane of lanes) {
+    let prevEnd = -Infinity;
+    lane.items.forEach((m, i) => {
+      const x = xOf(m._s), next = lane.items[i + 1], full = fitLabel(m, Infinity, 12.5);
+      m._side = 'right'; m._lx = x + S + 7;
+      let room = next ? xOf(next._s) - S - 10 - m._lx : Infinity;
+      // the last label in a lane that would run off the chart goes before its diamond, if it fits there
+      if (!next && m._lx + full.w > maxX - 4 && x - S - 7 - full.w > prevEnd + 10) { m._side = 'left'; m._lx = x - S - 7; }
+      const out = fitLabel(m, room, 12.5);
+      // too tight even for a short title: just the ref and date, or just the ref
+      m._title = out.w > room ? '' : out.title;
+      if (!m._title && m.ref && fitLabel({ ...m, title: '' }, Infinity, 12.5).w > room) m._tag = '';
+      const w = m._title ? out.w : fitLabel({ ...m, title: '' }, Infinity, 12.5).w;
+      prevEnd = m._side === 'left' ? x + S : m._lx + w;
+      grow(prevEnd);
+    });
+  }
+  const top = lanes.length;
+
+  // the activity below the milestones
+  const rowSpans = [];
+  const place = (left, right) => {
+    let r = 0;
+    while (rowSpans[r]?.some(([a, b]) => left - 10 < b && right + 10 > a)) r++;
+    (rowSpans[r] ||= []).push([left, right]);
+    grow(right);
+    return r;
+  };
+  const minor = all.filter(m => !m._task && !m._key);
+  stream.runs = [];
+  if (foldLevel() === 'milestones') {
+    for (const run of taskRuns(all.filter(m => m._task))) stream.runs.push({ ...run, label: '', thin: true, row: 0 });
+    for (const m of minor) m._row = 0;
+    if (stream.runs.length || minor.length) rowSpans[0] = [];
+  } else {
+    for (const sub of stream.subs) {
+      const tasks = sub.items.filter(m => m._task);
+      if (!tasks.length) continue;
+      const runs = sub.name
+        ? [{ s: new Date(Math.min(...tasks.map(m => m._s))), e: new Date(Math.max(...tasks.map(m => m._e))), items: tasks, status: worstStatus(tasks) }]
+        : taskRuns(tasks);
+      for (const run of runs) {
+        const first = run.items.reduce((x, m) => (m.start < x ? m.start : x), run.items[0].start);
+        const last = run.items.reduce((x, m) => (m.end > x ? m.end : x), run.items[0].end);
+        const name = sub.name || (run.items.length === 1 ? run.items[0].title : `${run.items.length} ${T.tasks}`);
+        run.sub = sub.name;
+        run.label = `${name} · ${fmtShort(first)} – ${fmtShort(last)}`;
+        stream.runs.push(run);
+      }
+    }
+    stream.runs.sort((a, b) => a.s - b.s);
+    for (const run of stream.runs) {
+      const x1 = xOf(run.s), x2 = xOf(run.e), w = textW(run.label, 11.5, 600);
+      // its sub-stream's minor milestones sit on the bar's row: a label beside it clears them
+      const dots = run.sub ? minor.filter(m => m.substream === run.sub).map(m => xOf(m._s)) : [];
+      let r0 = x2, l0 = x1;
+      for (const x of [...dots].sort((a, b) => a - b)) if (x >= x1 && x - 7 < r0 + 8 + w + 10) r0 = Math.max(r0, x + 7);
+      for (const x of [...dots].sort((a, b) => b - a)) if (x <= x2 && x + 7 > l0 - 8 - w - 10) l0 = Math.min(l0, x - 7);
+      let left = l0, right = r0;
+      if (w + 16 <= x2 - x1 && !dots.some(x => x > x1 && x < x1 + w + 16)) run.side = 'inside';
+      else if (r0 + 8 + w <= maxX - 4 || l0 - 8 - w < minX) { run.side = 'right'; run.lx = r0 + 8; right = r0 + 8 + w; }
+      else { run.side = 'left'; run.lx = l0 - 8; left = l0 - 8 - w; }
+      run.row = place(left, right);
+    }
+    for (const m of minor) {
+      const run = stream.runs.find(r => r.sub && r.sub === m.substream), x = xOf(m._s);
+      if (run) { m._row = run.row; (rowSpans[run.row] ||= []).push([x - 7, x + 7]); } else m._row = place(x - 7, x + 7);
+    }
+  }
+  for (const run of stream.runs) run.row += top;
+  for (const m of minor) m._row += top;
+  const rows = Math.max(1, top + rowSpans.length);
+  stream.subs = [{ name: '', lines: [], items: all, rows, rowH, collapsed: true, h: Math.max(44, rows * rowH + rm.pad * 2, nameH + 13) }];
+  stream.h = stream.subs[0].h;
 }
 
 // Tasks merged into runs of overlapping dates, for a folded stream's summary bars. Each run takes
@@ -2390,7 +2432,7 @@ function renderGantt() {
   for (const stream of streams) {
     for (const sub of stream.subs) {
       for (const m of sub.items) {
-        m._cy = sub._y + rm.pad + m._row * rm.h + rm.h / 2 - rm.offset;
+        m._cy = sub.collapsed ? sub._y + rm.pad + m._row * sub.rowH + sub.rowH / 2 : sub._y + rm.pad + m._row * rm.h + rm.h / 2 - rm.offset;
         m._sub = sub;
         m._collapsed = !!sub.collapsed && !m._key; // a folded stream's key milestones are drawn in full
         pos.set(m.id, { id: m.id, x1: xOf(m._s), x2: xOf(m._e), cy: m._cy, task: m._task });
@@ -2420,15 +2462,16 @@ function renderGantt() {
   // ---- a folded stream's activity: a labelled bar per sub-stream (or run of tasks) ----
   for (const stream of streams) {
     if (!stream.runs?.length) continue;
-    const sub = stream.subs[0], bh = rm.barH;
+    const sub = stream.subs[0];
     for (const run of stream.runs) {
-      const cy = sub._y + rm.pad + run.row * rm.h + rm.h / 2 - rm.offset;
+      const cy = sub._y + rm.pad + run.row * sub.rowH + sub.rowH / 2, bh = run.thin ? 8 : Math.min(rm.barH, sub.rowH - 6);
       const x1 = xOf(run.s), x2 = xOf(run.e), c = pal(run.status);
       const g = svgEl('g', { class: 'gantt-run' });
       g.appendChild(svgEl('rect', { x: x1, y: cy - bh / 2, width: Math.max(2, x2 - x1), height: bh, rx: Math.min(5, bh / 3), fill: `url(#${gradId(run.status)})`, stroke: c.dark, 'stroke-width': 1.2, filter: 'url(#ms-shadow)' }));
-      if (run.side === 'inside') g.appendChild(svgEl('text', { x: x1 + 8, y: cy + 4, 'font-size': 11.5, 'font-weight': 600, fill: c.text }, run.label));
+      if (!run.label) { /* the activity strip carries no text */ }
+      else if (run.side === 'inside') g.appendChild(svgEl('text', { x: x1 + 8, y: cy + 4, 'font-size': 11.5, 'font-weight': 600, fill: c.text }, run.label));
       else g.appendChild(svgEl('text', { x: run.lx, y: cy + 4, 'text-anchor': run.side === 'left' ? 'end' : 'start', 'font-size': 11.5, 'font-weight': 600, fill: G.text, ...halo() }, run.label));
-      g.appendChild(svgEl('title', {}, `${run.label}\n` + run.items.map(m => `${m.ref ? m.ref + ' ' : ''}${m.title} (${m.status})`).join('\n')));
+      g.appendChild(svgEl('title', {}, (run.label ? `${run.label}\n` : '') + run.items.map(m => `${m.ref ? m.ref + ' ' : ''}${m.title} (${m.status})`).join('\n')));
       svg.appendChild(g);
     }
   }
@@ -2503,7 +2546,7 @@ function renderGantt() {
     }
     if (m._side !== 'inside') {
       const anchor = m._side === 'left' ? 'end' : 'start';
-      const ty = rm.detail ? cy + 1 : cy + 4.5;
+      const ty = rm.detail && !m._summary ? cy + 1 : cy + 4.5;
       g.appendChild(titleText({ x: m._lx, y: ty, 'text-anchor': anchor, 'font-size': 12.5, 'font-weight': 600, fill: G.text, ...halo() }, m, G.accent, G.muted));
       if (m._meta) g.appendChild(svgEl('text', { x: m._lx, y: cy + 15, 'text-anchor': anchor, 'font-size': 10.5, fill: G.muted, ...halo() }, m._meta));
     }
@@ -13650,6 +13693,9 @@ function wireEvents() {
   document.getElementById('toggle-critical').onchange = (e) => { state.showCritical = e.target.checked; saveAppPrefs({ showCritical: state.showCritical }); renderGantt(); };
   document.getElementById('fold-all').onclick = () => foldAllStreams(true);
   document.getElementById('unfold-all').onclick = () => foldAllStreams(false);
+  const foldSel = document.getElementById('fold-level');
+  foldSel.value = foldLevel();
+  foldSel.onchange = () => { saveAppPrefs({ foldLevel: foldSel.value }); renderGantt(); };
   document.getElementById('baseline-set').onclick = () => setBaseline(true);
   document.getElementById('baseline-clear').onclick = () => setBaseline(false);
 
