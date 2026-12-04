@@ -3155,6 +3155,7 @@ function openEditDialog(m, copy, under) {
   document.getElementById('ed-related').hidden = !m; // a new item has nothing yet
   document.getElementById('ed-error').textContent = '';
   refreshDatalists();
+  refreshEdSubstreams(f);
   renderEdDeps();
   renderEdParent();
   updateEdType();
@@ -3178,6 +3179,19 @@ function pickEdStream(sel, force) {
   box.hidden = false;
   box.value = '';
   if (!force) box.focus();
+}
+// The editor's sub-stream suggestions are only those already used under the chosen stream
+// (none while a new stream is being named).
+function edSubstreams(f) {
+  const sid = f.newstream.hidden ? f.stream_id.value : '';
+  return sid ? [...new Set(state.items.filter(m => m.stream_id === sid).map(m => m.substream).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) : [];
+}
+function refreshEdSubstreams(f) { setDatalist('ed-substream-list', edSubstreams(f)); }
+// Moving to another stream drops a sub-stream that stream doesn't have, then offers that stream's own.
+function edStreamChanged(f) {
+  const subs = edSubstreams(f);
+  if (f.substream.value && !subs.includes(f.substream.value)) f.substream.value = '';
+  setDatalist('ed-substream-list', subs);
 }
 function closeNewStream(f) {
   f.newstream.hidden = true;
@@ -13604,14 +13618,15 @@ function wireEvents() {
   const form = document.getElementById('edit-form');
   form.addEventListener('submit', submitEditDialog);
   form.elements.type.addEventListener('change', updateEdType);
-  form.elements.stream_id.addEventListener('change', (e) => pickEdStream(e.target));
+  form.elements.stream_id.addEventListener('change', (e) => { pickEdStream(e.target); edStreamChanged(form.elements); });
   form.elements.newstream.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     e.preventDefault(); // keep the dialog open
     closeNewStream(form.elements);
+    edStreamChanged(form.elements);
     form.elements.stream_id.focus();
   });
-  form.elements.newstream.addEventListener('blur', (e) => { if (!e.target.value.trim()) closeNewStream(form.elements); });
+  form.elements.newstream.addEventListener('blur', (e) => { if (!e.target.value.trim()) { closeNewStream(form.elements); edStreamChanged(form.elements); } });
   form.elements.end.addEventListener('input', updateEdType); // keeps a milestone's hidden start in step
   // A task can't end before it starts: an end left earlier than a newly chosen start moves up to it.
   form.elements.start.addEventListener('input', () => {
