@@ -1978,12 +1978,38 @@ function layoutStreams(items, xOf, rm, minX, maxX) {
     stream.lines = wrapText(stream.name, nameW, 14, 700);
     const nameH = stream.lines.length * STREAM_LINE_H + 14;
     if (folded.has(stream.id)) {
-      // folded: one summary row for the whole stream
+      // folded: a summary of the whole stream, for a high-level view. The top row is its activity:
+      // one bar per run of overlapping tasks, coloured by the worst status in the run, with the
+      // minor milestones as small diamonds on it. Its key milestones (top level ones, or every
+      // milestone if it has none) are labelled with their dates on the rows below.
       const all = stream.subs.flatMap(sub => sub.items);
-      for (const m of all) m._row = 0;
+      const ms = all.filter(m => !m._task);
+      const key = new Set((ms.some(isTopLevel) ? ms.filter(isTopLevel) : ms).map(m => m.id));
+      for (const m of all) { m._row = 0; m._summary = true; m._key = key.has(m.id); }
       stream.collapsed = true;
       stream.count = all.length;
-      stream.subs = [{ name: '', lines: [], items: all, rows: 1, collapsed: true, h: Math.max(44, rm.h + rm.pad * 2, nameH + 13) }];
+      stream.runs = taskRuns(all.filter(m => m._task));
+      const keyed = all.filter(m => m._key).sort((a, b) => a._s - b._s);
+      // what already sits on the activity row: the run bars and the minor milestones
+      const busy = [...stream.runs.map(r => [xOf(r.s), xOf(r.e)]), ...all.filter(m => !m._task && !m._key).map(m => [xOf(m._s) - 7, xOf(m._s) + 7])];
+      const rowEnds = [];
+      for (const m of keyed) {
+        m._tag = [m._tag, fmtShort(m.end)].filter(Boolean).join(' · ');
+        m._meta = '';
+        const x1 = xOf(m._s), out = fitLabel(m, Infinity, 12.5);
+        const rightX = x1 + rm.shapeS + 7, leftX = x1 - rm.shapeS - 7;
+        m._title = out.title;
+        let left, right;
+        if (rightX + out.w <= maxX - 4 || leftX - out.w < minX) { m._side = 'right'; m._lx = rightX; left = x1 - rm.shapeS - 3; right = rightX + out.w; }
+        else { m._side = 'left'; m._lx = leftX; left = leftX - out.w; right = x1 + rm.shapeS + 3; }
+        streams.maxRight = Math.max(streams.maxRight, right);
+        if (!busy.some(([a, b]) => left - 10 < b && right + 10 > a)) { busy.push([left, right]); continue; } // on the activity row
+        let r = rowEnds.findIndex(end => left - 10 > end);
+        if (r < 0) { r = rowEnds.length; rowEnds.push(right); } else rowEnds[r] = right;
+        m._row = r + 1;
+      }
+      const rows = 1 + rowEnds.length;
+      stream.subs = [{ name: '', lines: [], items: all, rows, collapsed: true, h: Math.max(44, rows * rm.h + rm.pad * 2, nameH + 13) }];
       stream.h = stream.subs[0].h;
       continue;
     }
@@ -2035,6 +2061,20 @@ function layoutStreams(items, xOf, rm, minX, maxX) {
     if (stream.h < nameH) { stream.subs.at(-1).h += nameH - stream.h; stream.h = nameH; }
   }
   return streams;
+}
+
+// Tasks merged into runs of overlapping dates, for a folded stream's summary bars. Each run takes
+// the worst status among its tasks: off track first, then anything still open, then done.
+function taskRuns(tasks) {
+  const runs = [];
+  for (const m of [...tasks].sort((a, b) => a._s - b._s)) {
+    const last = runs.at(-1);
+    if (last && m._s <= last.e) { last.items.push(m); if (m._e > last.e) last.e = m._e; }
+    else runs.push({ s: m._s, e: m._e, items: [m] });
+  }
+  const rank = (st) => OFF_TRACK.includes(st) ? 3 + OFF_TRACK.indexOf(st) : isDoneStatus(st) ? 0 : 1;
+  for (const run of runs) run.status = run.items.reduce((a, m) => (rank(m.status) > rank(a) ? m.status : a), run.items[0].status);
+  return runs;
 }
 
 // Every milestone is a diamond (a top level one also wears a ring, drawn by the caller).
@@ -2195,7 +2235,7 @@ function renderGantt() {
     const nameH = (stream.lines.length - 1) * STREAM_LINE_H;
     const nameY = stream.collapsed ? y + stream.h / 2 + 1 : y + stream.h / 2 + 5;
     toggle.appendChild(svgLines({ x: 26, 'font-size': 14, 'font-weight': 700, fill: G.text }, stream.lines, nameY, STREAM_LINE_H));
-    if (stream.collapsed) toggle.appendChild(svgEl('text', { x: 26, y: nameY + nameH / 2 + 13, 'font-size': 10.5, fill: G.muted }, `${stream.count} ${stream.count === 1 ? T.item : T.items} folded`));
+    if (stream.collapsed) toggle.appendChild(svgEl('text', { x: 26, y: nameY + nameH / 2 + 13, 'font-size': 10.5, fill: G.muted }, `Summary · ${stream.count} ${stream.count === 1 ? T.item : T.items}`));
     col.appendChild(toggle);
 
     let sy = y;
@@ -2311,9 +2351,9 @@ function renderGantt() {
   for (const stream of streams) {
     for (const sub of stream.subs) {
       for (const m of sub.items) {
-        m._cy = sub.collapsed ? sub._y + sub.h / 2 : sub._y + rm.pad + m._row * rm.h + rm.h / 2 - rm.offset;
+        m._cy = sub._y + rm.pad + m._row * rm.h + rm.h / 2 - rm.offset;
         m._sub = sub;
-        m._collapsed = !!sub.collapsed;
+        m._collapsed = !!sub.collapsed && !m._key; // a folded stream's key milestones are drawn in full
         pos.set(m.id, { id: m.id, x1: xOf(m._s), x2: xOf(m._e), cy: m._cy, task: m._task });
       }
     }
@@ -2328,13 +2368,27 @@ function renderGantt() {
   const crit = state.showCritical ? criticalInfo().critical : null;
   const critLink = (a, b) => !!crit && isCriticalLink(a, b);
   if (state.linkMode !== 'none' || crit) {
-    const shown = (id) => pos.has(id) && !items.find(x => x.id === id)._collapsed; // folded streams draw no links
+    const shown = (id) => pos.has(id) && !items.find(x => x.id === id)._summary; // folded streams draw no links
     const all = state.linkMode !== 'none';
     for (const m of items) {
-      if (m._collapsed) continue;
+      if (m._summary) continue;
       const b = pos.get(m.id);
       for (const d of m.deps) if (shown(d) && ((all && state.showDeps) || critLink(d, m.id))) drawLink(svg, pos.get(d), b, false, rm, false, critLink(d, m.id));
       if (m.parent && shown(m.parent) && ((all && state.showRollups) || critLink(m.id, m.parent))) drawLink(svg, b, pos.get(m.parent), true, rm, clashed.has(m.id), critLink(m.id, m.parent));
+    }
+  }
+
+  // ---- a folded stream's activity: a bar per run of overlapping tasks ----
+  for (const stream of streams) {
+    if (!stream.runs?.length) continue;
+    const sub = stream.subs[0], cy = sub._y + rm.pad + rm.h / 2 - rm.offset, bh = Math.max(8, Math.round(rm.barH * 0.55));
+    for (const run of stream.runs) {
+      const x1 = xOf(run.s), x2 = xOf(run.e), c = pal(run.status);
+      const bar = svgEl('rect', { x: x1, y: cy - bh / 2, width: Math.max(2, x2 - x1), height: bh, rx: bh / 2, fill: `url(#${gradId(run.status)})`, stroke: c.dark, 'stroke-width': 1, class: 'gantt-run' });
+      const last = run.items.reduce((a, m) => (m.end > a ? m.end : a), run.items[0].end);
+      bar.appendChild(svgEl('title', {}, `${run.items.length} ${run.items.length === 1 ? T.task : T.tasks} · ${fmtShort(run.items[0].start)} – ${fmtShort(last)}`
+        + run.items.map(m => `\n${m.ref ? m.ref + ' ' : ''}${m.title} (${m.status})`).join('')));
+      svg.appendChild(bar);
     }
   }
 
@@ -2349,11 +2403,9 @@ function renderGantt() {
     else if (onPath) g.classList.add('crit');
 
     if (m._collapsed) {
-      // a folded stream: every item on one row, small and unlabelled (the hover card still works)
-      if (m._task) {
-        g.appendChild(svgEl('rect', { x: x1, y: cy - 3.5, width: Math.max(2, x2 - x1), height: 7, rx: 3.5, fill: `url(#${gradId(m.status)})`, stroke: c.dark, 'stroke-width': 0.8, 'fill-opacity': 0.9 }));
-      } else drawShape(g, x1, cy, m.status, 4.5);
-      svg.appendChild(g);
+      // a folded stream: its tasks are in the run bars; a minor milestone is a small unlabelled
+      // diamond on them (the hover card still works)
+      if (!m._task) { drawShape(g, x1, cy, m.status, 4.5); svg.appendChild(g); }
       continue;
     }
 
