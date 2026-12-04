@@ -725,6 +725,8 @@
         <label>Ref<input name="ref" placeholder="e.g. 4.1" /></label>
         <label class="span2">Title<input name="title" placeholder="Title" /></label>
         <label class="span3">Description<textarea name="description" rows="2" placeholder="Description"></textarea></label>
+        <label class="span3">Key results<textarea name="key_results" rows="2" placeholder="What it will achieve, e.g. one result per line"></textarea></label>
+        <label class="span3">Metric measures<textarea name="metric_measures" rows="2" placeholder="How it’s measured, e.g. adoption above 80% by go-live"></textarea></label>
         <label>Stream<select name="stream_id"></select><input name="newstream" placeholder="New stream name" title="Esc to pick an existing stream" hidden /></label>
         <label>Sub-stream<input name="substream" list="substream-list" /></label>
         <label>Owner<input name="owner" list="owner-list" /></label>
@@ -838,6 +840,8 @@
           <input type="hidden" name="hidden" />
           <label class="pg-check"><input type="checkbox" data-show-field="gitlab_url" /> GitLab URL</label>
           <label class="pg-check"><input type="checkbox" data-show-field="use_case_url" /> Use case URL <small>badge on the plan</small></label>
+          <label class="pg-check"><input type="checkbox" data-show-field="key_results" /> Key results</label>
+          <label class="pg-check"><input type="checkbox" data-show-field="metric_measures" /> Metric measures</label>
           <label class="pg-check"><input type="checkbox" data-show-field="reports" /> Reports <small>the Reports page and New report buttons</small></label>
           <p class="pg-term-preview">Untick one to hide it from this workspace; nothing is deleted.</p>
         </fieldset>

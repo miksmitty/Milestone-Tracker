@@ -1,3 +1,5 @@
 id,at,by,workspace_id,item_id,ref,title,field,from,to,action
 1,2026-12-02T15:59:47.864Z,,1,2,1.2,Requirements Gathering,rag,Complete,Green,Changed
 2,2026-12-02T15:59:48.175Z,,1,2,1.2,Requirements Gathering,rag,Green,Complete,Changed
+3,2026-12-03T17:22:49.083Z,,1,1,1.1,Project Kickoff,key_results,,Customers moved to the new platform,Changed
+4,2026-12-03T17:22:49.083Z,,1,1,1.1,Project Kickoff,metric_measures,,Adoption above 80% by go-live,Changed

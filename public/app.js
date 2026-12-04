@@ -97,7 +97,7 @@ const GANTT_THEMES = {
   },
 };
 let G = GANTT_THEMES.light;
-const COLUMNS = ['id', 'workspace_id', 'ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'rag', 'parent', 'depends_on', 'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url'];
+const COLUMNS = ['id', 'workspace_id', 'ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'rag', 'parent', 'depends_on', 'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url', 'key_results', 'metric_measures'];
 const MS_DAY = 86400000;
 
 const state = {
@@ -231,7 +231,7 @@ function toCSV(items) {
   const lines = [COLUMNS.join(',')];
   for (const m of items) {
     lines.push([m.id, m.workspace_id, m.ref, m.title, m.type, m.description, m.stream_id, m.substream, m.owner, m.start, m.end,
-      m.status, m.parent, m.deps.join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url].map(csvEscape).join(','));
+      m.status, m.parent, m.deps.join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url, m.key_results, m.metric_measures].map(csvEscape).join(','));
   }
   return lines.join('\n') + '\n';
 }
@@ -257,6 +257,8 @@ const HEADER_ALIASES = {
   baseline_end: ['baselineend'],
   gitlab_url: ['gitlaburl', 'gitlab'],
   use_case_url: ['usecaseurl', 'usecase'],
+  key_results: ['keyresults', 'keyresult', 'krs'],
+  metric_measures: ['metricmeasures', 'metricmeasure', 'metrics', 'measures'],
   top_level: ['toplevel'], // earlier files flagged top level milestones in their own column
 };
 
@@ -295,6 +297,8 @@ function rowsToItems(rows) {
       baseline_end: get(r, 'baseline_end'),
       gitlab_url: get(r, 'gitlab_url'),
       use_case_url: get(r, 'use_case_url'),
+      key_results: get(r, 'key_results'),
+      metric_measures: get(r, 'metric_measures'),
     };
   });
 
@@ -761,7 +765,7 @@ const versionsNow = () => Object.fromEntries(FILE_NAMES.map(f => [f, synced[f]?.
 // change back (and saves it), which is then just another change for everyone else to receive.
 const FIELD_NAMES = {
   status: 'RAG', start: 'Start', end: 'End', ref: 'Ref', deps: 'Depends on', parent: 'Rolls up to', substream: 'Sub-stream',
-  baseline_start: 'Baseline start', baseline_end: 'Baseline end', gitlab_url: 'GitLab URL', use_case_url: 'Use case URL',
+  baseline_start: 'Baseline start', baseline_end: 'Baseline end', gitlab_url: 'GitLab URL', use_case_url: 'Use case URL', key_results: 'Key results', metric_measures: 'Metric measures',
   exec_summary: 'Executive summary', next_steps: 'Next steps', get_to_green: 'Get to green plan', period_end: 'Period ending',
   week_ending: 'Week ending', lead: 'Area lead', author: 'Author', number: 'Program number', rows: 'RAG options',
   likelihood: 'Likelihood', impact: 'Impact', priority: 'Priority', dep_type: 'Dependency type', dep_priorities: 'Dependency priorities', dep_types: 'Dependency types',
@@ -2759,7 +2763,7 @@ function ganttMatches(m) {
     && (!f.rag.length || f.rag.includes(m.status))
     && (!f.late || isLate(m) || isLateStart(m))
     && (!f.crit || isCritical(m))
-    && (!q || [m.ref, m.title, m.description, m.owner, streamName(m.stream_id), m.substream].join(' ').toLowerCase().includes(q));
+    && (!q || [m.ref, m.title, m.description, m.key_results, m.metric_measures, m.owner, streamName(m.stream_id), m.substream].join(' ').toLowerCase().includes(q));
 }
 
 function clearGanttFilters() {
@@ -3034,6 +3038,7 @@ function showTip(m, e) {
     ${where ? `<div class="tip-row tip-muted">${where}</div>` : ''}
     ${tipLinks(m)}
     ${m.description ? `<div class="tip-desc">${escAttr(m.description)}</div>` : ''}
+    ${[['key_results', 'Key results'], ['metric_measures', 'Metric measures']].filter(([k]) => m[k] && !linkHidden(k)).map(([k, l]) => `<div class="tip-desc"><b>${l}:</b> ${escAttr(m[k])}</div>`).join('')}
     ${itemLinks(m).map(([k, u]) => `<div class="tip-row tip-muted">${k}: ${escAttr(u.replace(/^https?:\/\/(www\.)?/i, ''))}</div>`).join('')}
     ${lastReportLine(m)}
     ${raidTipLine(m)}
@@ -3090,7 +3095,7 @@ let editOpened = null; // its values when the dialog opened
 let edDeps = [];
 
 const EDIT_FIELDS = ['ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'status', 'parent',
-  'gitlab_url', 'use_case_url'];
+  'gitlab_url', 'use_case_url', 'key_results', 'metric_measures'];
 const URL_FIELDS = { gitlab_url: 'GitLab URL', use_case_url: 'Use case URL' };
 
 const isWebUrl = (u) => { try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; } };
@@ -3100,9 +3105,9 @@ const withScheme = (u) => (u && !/^[a-z][\w+.-]*:/i.test(u) ? `https://${u}` : u
 const linkOut = (u) => isWebUrl(u)
   ? `<a href="${escAttr(u)}" target="_blank" rel="noopener noreferrer" title="${escAttr(u)}">${escAttr(u.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''))}</a>`
   : escAttr(u);
-// A workspace can switch off the link fields and features it doesn't use (its `hidden` list):
-// link fields leave the grid, the edit dialog and the Gantt chart; 'reports' hides reporting everywhere.
-const LINK_FIELDS = ['gitlab_url', 'use_case_url'];
+// A workspace can switch off the optional fields and features it doesn't use (its `hidden` list):
+// those fields leave the grid, the edit dialog and the Gantt chart; 'reports' hides reporting everywhere.
+const LINK_FIELDS = ['gitlab_url', 'use_case_url', 'key_results', 'metric_measures'];
 const hiddenFields = (wsId = state.workspaceId) => (workspaceById(wsId)?.hidden || '').split(';').filter(Boolean);
 const linkHidden = (k, wsId) => LINK_FIELDS.includes(k) && hiddenFields(wsId).includes(k);
 const reportsOff = (wsId) => hiddenFields(wsId).includes('reports');
@@ -3119,10 +3124,10 @@ function openEditDialog(m, copy, under) {
   const last = state.items.at(-1);
   const today = fmtISO(new Date());
   const v = m || (under && {
-    ref: '', title: '', description: '', stream_id: under.stream_id, substream: under.substream, owner: under.owner, gitlab_url: '', use_case_url: '',
+    ref: '', title: '', description: '', stream_id: under.stream_id, substream: under.substream, owner: under.owner, gitlab_url: '', use_case_url: '', key_results: '', metric_measures: '',
     type: 'task', start: under.end || under.start || today, end: under.end || under.start || today, status: DEFAULT_STATUS, parent: under.id, deps: [],
   }) || (copy && { ...copy, ref: '', title: `${copy.title} (copy)`, deps: [...copy.deps] }) || {
-    ref: '', title: '', description: '', stream_id: last?.stream_id || workspaceStreams()[0]?.id || '', substream: '', owner: '', gitlab_url: '', use_case_url: '',
+    ref: '', title: '', description: '', stream_id: last?.stream_id || workspaceStreams()[0]?.id || '', substream: '', owner: '', gitlab_url: '', use_case_url: '', key_results: '', metric_measures: '',
     type: 'milestone', start: today, end: today, status: DEFAULT_STATUS, parent: '', deps: [],
   };
   f.type.innerHTML = typeOptions(v.type);
@@ -3968,6 +3973,8 @@ const GRID_COLS = [
   { key: 'ref', label: 'Ref', w: 96 },
   { key: 'title', label: 'Title', w: 260 },
   { key: 'description', label: 'Description', w: 220 },
+  { key: 'key_results', label: 'Key results', w: 220 },
+  { key: 'metric_measures', label: 'Metric measures', w: 220 },
   { key: 'status', label: 'RAG', w: 125, kind: 'status' },
   { key: 'start', label: 'Start', w: 135, kind: 'date', show: fmtNice },
   { key: 'end', label: 'End', w: 135, kind: 'date', show: fmtNice },
@@ -4148,6 +4155,8 @@ function renderEditor(highlight = [], keepOrder = false) {
       title: `<input data-i="${i}" data-k="title" value="${escAttr(m.title)}" placeholder="Title" ${m.description ? `title="${escAttr(m.description)}"` : ''} />`,
       type: `<select data-i="${i}" data-k="type" class="type-sel type-${m.type}">${typeOptions(m.type)}</select>`,
       description: `<input data-i="${i}" data-k="description" value="${escAttr(m.description)}" placeholder="Description" />`,
+      key_results: `<input data-i="${i}" data-k="key_results" value="${escAttr(m.key_results)}" placeholder="Key results" title="${escAttr(m.key_results || '')}" />`,
+      metric_measures: `<input data-i="${i}" data-k="metric_measures" value="${escAttr(m.metric_measures)}" placeholder="Metric measures" title="${escAttr(m.metric_measures || '')}" />`,
       stream: `<input data-i="${i}" data-k="stream" value="${escAttr(streamName(m.stream_id))}" list="stream-list" placeholder="Stream" />`,
       substream: `<input data-i="${i}" data-k="substream" value="${escAttr(m.substream)}" list="substream-list" placeholder="Sub-stream" />`,
       owner: `<input data-i="${i}" data-k="owner" value="${escAttr(m.owner)}" list="owner-list" placeholder="Owner" />`,
@@ -6662,7 +6671,7 @@ function itemsExportCSV(items) {
   const lines = [EXPORT_COLUMNS.join(',')];
   for (const m of items) {
     lines.push([m.id, m.workspace_id, m.ref, m.title, m.type, m.description, streamName(m.stream_id), m.substream, m.owner, m.start, m.end,
-      m.status, m.parent ? name(m.parent) : '', m.deps.map(name).join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url].map(csvEscape).join(','));
+      m.status, m.parent ? name(m.parent) : '', m.deps.map(name).join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url, m.key_results, m.metric_measures].map(csvEscape).join(','));
   }
   return lines.join('\n') + '\n';
 }
@@ -6705,13 +6714,13 @@ function downloadReportsCSV() {
 // item's value alone. Links (rolls up to, depends on) name an item by its ref.
 
 const IMPORT_FIELDS = ['ref', 'title', 'type', 'description', 'stream', 'substream', 'owner', 'start', 'end', 'status', 'parent', 'deps',
-  'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url', 'top_level', 'id'];
+  'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url', 'key_results', 'metric_measures', 'top_level', 'id'];
 const IMPORT_DATES = ['start', 'end', 'baseline_start', 'baseline_end'];
 const importFieldLabel = (k) => ({
   ref: 'Ref', title: 'Title', type: `Type (${T.top}, ${T.milestone} or ${T.task})`, description: 'Description', stream: 'Stream',
   substream: 'Sub-stream', owner: 'Owner', start: 'Start date', end: `End date / ${T.milestone} date`, status: 'RAG',
   parent: 'Rolls up to (ref)', deps: 'Depends on (refs)',
-  baseline_start: 'Baseline start', baseline_end: `Baseline end / ${T.milestone} baseline date`, gitlab_url: 'GitLab URL', use_case_url: 'Use case URL',
+  baseline_start: 'Baseline start', baseline_end: `Baseline end / ${T.milestone} baseline date`, gitlab_url: 'GitLab URL', use_case_url: 'Use case URL', key_results: 'Key results', metric_measures: 'Metric measures',
   top_level: `Top level ${T.milestone} (yes or no)`, id: 'ID (used to match links)',
 }[k]);
 // Headings are compared with everything but letters and digits removed.
@@ -6734,6 +6743,8 @@ const IMPORT_ALIASES = {
   baseline_end: ['baselineend', 'baselineenddate', 'baselinefinish', 'baselinedate', 'baselinedue'],
   gitlab_url: ['gitlaburl', 'gitlab', 'gitlablink', 'repo', 'repository', 'repourl'],
   use_case_url: ['usecaseurl', 'usecase', 'usecaselink'],
+  key_results: ['keyresults', 'keyresult', 'krs', 'kr', 'okrs', 'okr', 'outcomes', 'expectedoutcomes'],
+  metric_measures: ['metricmeasures', 'metricmeasure', 'metrics', 'metric', 'measures', 'measure', 'kpis', 'kpi', 'successmeasures', 'successcriteria'],
   top_level: ['toplevel', 'toplevelmilestone', 'changecontrol', 'changecontrolled', 'undercontrol'],
 };
 
@@ -6869,7 +6880,7 @@ function planImport() {
     const t = row.target;
     const f = row.fields;
 
-    for (const k of ['ref', 'title', 'description', 'stream', 'substream', 'owner']) if (cell(k)) f[k] = cell(k);
+    for (const k of ['ref', 'title', 'description', 'key_results', 'metric_measures', 'stream', 'substream', 'owner']) if (cell(k)) f[k] = cell(k);
     for (const k in URL_FIELDS) if (cell(k)) f[k] = withScheme(cell(k));
     if (row.action === 'add' && !f.title) { row.action = 'skip'; row.notes.push('No title'); }
 
@@ -6993,7 +7004,7 @@ async function applyImport() {
       let m = r.target;
       if (!m) {
         m = {
-          id: nextId(), workspace_id: state.workspaceId, type: 'milestone', ref: '', title: '', description: '', stream_id: '',
+          id: nextId(), workspace_id: state.workspaceId, type: 'milestone', ref: '', title: '', description: '', key_results: '', metric_measures: '', stream_id: '',
           substream: '', owner: '', start: '', end: '', status: DEFAULT_STATUS, parent: '', deps: [],
         };
         state.items.push(m);

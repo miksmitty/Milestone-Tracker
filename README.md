@@ -212,7 +212,7 @@ id,workspace_id,kind,ref,title,description,stream_id,owner,status,rag,priority,d
 id,workspace_id,raid_id,at,by,text
 ```
 
-A workspace's own register lists are kept in workspaces.csv (`risk_statuses`, `issue_statuses`, `dep_statuses`, `raid_levels`, `dep_priorities`, `dep_types`, `;`-separated; blank means the standard lists). Link fields and features a workspace doesn't use are listed in `hidden` (`gitlab_url`, `use_case_url`, `reports`, `;`-separated): a link field is hidden from Items, the edit dialog and the Gantt chart, and `reports` hides the Reports tab and every Provide report button. Nothing is deleted, so links and reports already entered come back when switched on again.
+A workspace's own register lists are kept in workspaces.csv (`risk_statuses`, `issue_statuses`, `dep_statuses`, `raid_levels`, `dep_priorities`, `dep_types`, `;`-separated; blank means the standard lists). Optional fields and features a workspace doesn't use are listed in `hidden` (`gitlab_url`, `use_case_url`, `key_results`, `metric_measures`, `reports`, `;`-separated): an optional field is hidden from Items, the edit dialog and the Gantt chart, and `reports` hides the Reports tab and every Provide report button. Nothing is deleted, so links and reports already entered come back when switched on again.
 
 ### Meetings
 
@@ -270,7 +270,7 @@ On screen every date reads dd/Mmm/yyyy (e.g. 05/Jan/2026), whatever the browser'
 Items live in [milestones.csv](milestones.csv) with columns:
 
 ```
-id,workspace_id,ref,title,type,description,stream_id,substream,owner,start,end,rag,parent,depends_on,baseline_start,baseline_end,gitlab_url,use_case_url
+id,workspace_id,ref,title,type,description,stream_id,substream,owner,start,end,rag,parent,depends_on,baseline_start,baseline_end,gitlab_url,use_case_url,key_results,metric_measures
 ```
 
 - **workspace_id**: the workspace the item belongs to (`id` in workspaces.csv)
