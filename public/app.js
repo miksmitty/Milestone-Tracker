@@ -749,6 +749,8 @@ function listenForChanges() {
     const es = new EventSource('api/events');
     es.addEventListener('versions', onVersions);
     es.addEventListener('history-cleared', dropHistory);
+    // Someone restored a backup: everything changed at once, so start again from the server's data.
+    es.addEventListener('restored', () => { if (!restoring) { alert('A backup has just been restored. The page will reload to show it.'); location.reload(); } });
     es.addEventListener('change', (e) => {
       try { const { file, version } = JSON.parse(e.data); if (synced[file] && version !== synced[file].version) pullChanges({ ...versionsNow(), [file]: version }); } catch { /* ignore */ }
     });
@@ -8067,6 +8069,37 @@ function wireWorkspaces() {
   document.getElementById('pg-delete').onclick = deleteWorkspace;
   document.getElementById('pg-clear-history').onclick = () => clearWorkspaceHistory(false);
   document.getElementById('pg-clear-all-history').onclick = () => clearWorkspaceHistory(true);
+  document.getElementById('pg-restore').onclick = () => document.getElementById('pg-restore-file').click();
+  document.getElementById('pg-restore-file').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    e.target.value = ''; // the same file can be picked again
+    if (file) restoreBackup(file);
+  });
+}
+
+// Put back everything from a backup .json (see restoreBackup in server.js), for every workspace.
+// It asks for the word RESTORE, as it replaces what everyone sees; every open page then reloads.
+let restoring = false;
+async function restoreBackup(file) {
+  const typed = prompt(`Restore ${file.name}?\n\nEvery workspace’s data, the Date log, change history, attached files and the title and logo go back to how they were in this backup, for everyone using the app. Anything changed since is replaced. The data as it is now is saved in backups/ on the server first, so this can be undone by restoring that.\n\nType RESTORE to go ahead.`);
+  if ((typed || '').trim().toUpperCase() !== 'RESTORE') return;
+  const err = document.getElementById('pg-error');
+  err.textContent = '';
+  flushSave();
+  await saveQueue; // nothing of this page's left to save over the restored data
+  restoring = true;
+  let out;
+  try {
+    const res = await fetch('api/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: file });
+    out = await res.json().catch(() => ({ error: `the server returned ${res.status}` }));
+    if (!out.ok) throw new Error(out.error || `the server returned ${res.status}`);
+  } catch (e) {
+    restoring = false;
+    return (err.textContent = `Couldn’t restore the backup: ${e.message}`);
+  }
+  const when = out.created ? new Date(out.created).toLocaleString() : 'an unknown date';
+  alert(`Restored the backup made ${when}.\n\nThe data as it was before is in ${out.safety} on the server. The page will now reload.`);
+  location.reload();
 }
 
 /* ================= program and stream overviews ================= */

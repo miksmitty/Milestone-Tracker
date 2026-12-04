@@ -294,6 +294,27 @@ RAG and dates change far more often than anything else, so they are the quickest
 - **Items → Quick update** (the default view): ref, title, type, owner, RAG and dates, all editable. The current RAG shows as a pill and the others as dots (hover for the name): click one to set it, or edit any cell. An end date in red means the item is overdue. Switch to **All fields** for streams, links and so on.
 - The quick update panel on the chart also has a **Type** switch.
 
+### Backup and restore
+
+**Workspace settings → Details → Backup and restore** covers everything the app stores, for every workspace, in one `.json` file:
+
+- every data CSV (workspaces, RAG options, items, reports, weekly updates, streams, the register and its notes, meetings, their actions, notes and attachment records, report comments, change freezes)
+- the Date log (`date-changes.csv`), the item change log (`item-changes.csv`) and `ids.json`
+- the attached files in `attachments/`
+- the daily copies and cleared-history archives in `backups/` (so **What changed** still works after a restore)
+- `config.json`, and the logo file it names
+
+Text files are stored as text, so the backup can be read or searched; other files (most attachments) as base64.
+
+**Download backup** saves it. **Restore…** takes one back (type RESTORE to confirm): every data file goes back to how it was, and data files that didn't exist when the backup was made are removed. Attachments and `backups/` only gain files, so nothing there is lost. Before restoring, the data as it is is saved to `backups/before-restore-<when>.json`, which can itself be restored to undo. The restore waits for any save under way and holds the rest until it's done, and every open page reloads to show the restored data. Restoring a backup from before streams were recorded by id converts it, as at start-up.
+
+Without the app running (stop it before restoring):
+
+```
+node server.js --backup [file]
+node server.js --restore <file>
+```
+
 ### Importing
 
 **Items → Import…** brings a list of milestones and tasks into the current workspace, from a CSV file (comma, semicolon or tab separated; UTF-8 or Excel's Windows encoding) or from cells copied out of Excel or Sheets and pasted in. Excel workbooks can't be read directly: save as CSV, or copy and paste.

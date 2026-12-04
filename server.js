@@ -810,6 +810,167 @@ function serveFiles(req, res, pathname) {
   });
 }
 
+/* ---- Full backup and restore ---- */
+// GET /api/backup downloads everything the app stores as one .json file: every data CSV, the date log
+// and item change log, ids.json, the attached files, the daily copies and cleared-history archives
+// in backups/, and config.json with its logo file. Text files are kept as text, so the backup can
+// be read and searched; anything else (most attachments) as base64. POST /api/restore takes such a
+// file back and puts
+// every file as it was: data files the backup doesn't have are removed (they didn't exist then),
+// while attachments and backups/ only gain files, so nothing there is lost. Before restoring, the
+// data as it is is saved to backups/before-restore-<when>.json, which can itself be restored to
+// undo. The restore holds every file's save queue, so no save lands half way through, and open
+// pages are told (restored) to load afresh. Without the app running: node server.js --backup
+// [file] and node server.js --restore <file>.
+const BACKUP_APP = 'milestone-tracker';
+const MAX_RESTORE = 400 * 1024 * 1024; // the whole file is read as one string, which can't be much bigger
+const isSafetyCopy = (n) => /^before-restore-.*\.json$/.test(n);
+
+// The files a backup holds: [name in the backup, file on disk]. Names use '/'.
+const logFiles = () => [AUDIT_FILE, CHANGES_FILE, IDS_FILE];
+function backupEntries() {
+  const out = [];
+  const add = (name, file) => { try { if (fs.statSync(file).isFile()) out.push([name, file]); } catch { /* not there */ } };
+  for (const ds of Object.values(DATASETS)) for (const f of [ds.file, ds.legacy].filter(Boolean)) add(path.basename(f), f);
+  for (const f of logFiles()) add(path.basename(f), f);
+  const walk = (dir, prefix, skip) => {
+    let names = [];
+    try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const d of names) {
+      if (d.name.startsWith('.') || d.name.endsWith('.tmp') || (skip && skip(d.name))) continue;
+      const full = path.join(dir, d.name);
+      if (d.isDirectory()) walk(full, `${prefix}${d.name}/`);
+      else if (d.isFile()) out.push([`${prefix}${d.name}`, full]);
+    }
+  };
+  walk(FILES_DIR, 'attachments/');
+  walk(BACKUP_DIR, 'backups/', isSafetyCopy); // copies taken before a restore would nest
+  add('config.json', CONFIG_FILE);
+  const logo = logoFile();
+  if (logo) add(`logo/${path.relative(__dirname, logo).split(path.sep).join('/')}`, logo);
+  return out;
+}
+// The logo's file, when config.json names one inside the app's folder.
+function logoFile() {
+  const { logo } = readConfig();
+  if (!logo || isLogoURL(logo)) return null;
+  const file = path.resolve(__dirname, logo);
+  return file.startsWith(__dirname + path.sep) ? file : null;
+}
+
+// { app, version, created, files: { <name>: { text } or { base64 } } }, one file per line.
+const TEXT_EXT = /\.(csv|json|txt|md)$/i;
+function buildBackup() {
+  const lines = backupEntries().map(([name, file]) => {
+    const data = fs.readFileSync(file);
+    let text = null;
+    if (TEXT_EXT.test(name)) { try { text = utf8.decode(data); } catch { /* not UTF-8: kept byte for byte */ } }
+    return `    ${JSON.stringify(name)}: ${JSON.stringify(text !== null && !text.startsWith('\ufeff') ? { text } : { base64: data.toString('base64') })}`;
+  });
+  const head = { app: BACKUP_APP, version: APP_VERSION, created: new Date().toISOString() };
+  return Buffer.from(`{\n${Object.entries(head).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},`).join('\n')}\n  "files": {\n${lines.join(',\n')}\n  }\n}\n`, 'utf8');
+}
+const backupName = () => `tracker-backup-${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')}.json`;
+
+// Put a backup's files in place. Throws, having changed nothing, if the file isn't a backup.
+function restoreBackup(buf) {
+  let backup;
+  try { backup = JSON.parse(decodeCSV(buf)); } catch { /* checked below */ }
+  if (!backup || backup.app !== BACKUP_APP || !backup.files || typeof backup.files !== 'object') throw new Error('This file isn’t a backup from this app.');
+  const files = new Map();
+  for (const [name, f] of Object.entries(backup.files)) {
+    if (typeof f?.text === 'string') files.set(name, Buffer.from(f.text, 'utf8'));
+    else if (typeof f?.base64 === 'string') files.set(name, Buffer.from(f.base64, 'base64'));
+    else throw new Error(`${name} is damaged in the backup.`);
+  }
+  // Where each name in the backup goes; anything else in it is ignored.
+  const dataFiles = new Map();
+  for (const ds of Object.values(DATASETS)) for (const f of [ds.file, ds.legacy].filter(Boolean)) dataFiles.set(path.basename(f), f);
+  for (const f of logFiles()) dataFiles.set(path.basename(f), f);
+  const under = (dir, rel) => {
+    const parts = rel.split('/');
+    if (!rel || parts.some(s => !s || s === '.' || s === '..' || s.startsWith('.'))) return null;
+    const full = path.resolve(dir, ...parts);
+    return full.startsWith(dir + path.sep) ? full : null;
+  };
+  const writes = [];
+  for (const [name, data] of files) {
+    let target = null;
+    if (dataFiles.has(name)) target = dataFiles.get(name);
+    else if (name === 'config.json') target = CONFIG_FILE;
+    else if (name.startsWith('attachments/')) target = under(FILES_DIR, name.slice('attachments/'.length));
+    else if (name.startsWith('backups/') && !isSafetyCopy(path.posix.basename(name))) target = under(BACKUP_DIR, name.slice('backups/'.length));
+    if (target) writes.push([target, data]);
+  }
+  if (files.has('config.json')) {
+    // The logo the restored config.json names, if the backup has it.
+    let logo = '';
+    try { logo = JSON.parse(files.get('config.json').toString('utf8')).logo || ''; } catch { /* written as it is */ }
+    const file = logo && !isLogoURL(logo) ? path.resolve(__dirname, logo) : '';
+    const name = file.startsWith(__dirname + path.sep) && `logo/${path.relative(__dirname, file).split(path.sep).join('/')}`;
+    if (name && files.has(name)) writes.push([file, files.get(name)]);
+  }
+
+  // The data as it is now, kept so the restore can be undone.
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const safety = path.join(BACKUP_DIR, `before-restore-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`);
+  fs.writeFileSync(safety, buildBackup());
+
+  for (const [target, data] of writes) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target + '.tmp', data);
+    fs.renameSync(target + '.tmp', target);
+  }
+  // Data files that weren't there when the backup was made aren't there now either.
+  for (const [name, file] of dataFiles) if (!files.has(name)) fs.rmSync(file, { force: true });
+
+  // What the server remembers is read again from the restored files.
+  changesNextId = 0;
+  migrateStreams();
+  startAudit();
+  return { files: writes.length, created: backup.created || '', safety: path.relative(DATA_DIR, safety) };
+}
+
+function serveBackup(req, res) {
+  let out;
+  try { out = buildBackup(); } catch (err) {
+    console.error(`Couldn't make a backup: ${err.message}`);
+    return sendJSON(res, 500, { ok: false, error: err.message });
+  }
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8', 'Content-Length': out.length, 'Cache-Control': 'no-store',
+    'Content-Disposition': `attachment; filename="${backupName()}"`,
+  });
+  res.end(out);
+}
+function serveRestore(req, res) {
+  const chunks = [];
+  let size = 0, tooBig = false;
+  req.on('data', (c) => { size += c.length; if (size > MAX_RESTORE) tooBig = true; else chunks.push(c); });
+  req.on('end', async () => {
+    if (tooBig) return sendJSON(res, 413, { ok: false, error: `The backup is over ${MAX_RESTORE / 1024 / 1024} MB.` });
+    // Wait for every file's saves to finish, and hold any more until the restore is done.
+    const all = Object.values(DATASETS);
+    let release;
+    const done = new Promise((r) => { release = r; });
+    await Promise.all(all.map(ds => new Promise((entered) => {
+      ds.queue = (ds.queue || Promise.resolve()).then(() => { ds.busy = true; entered(); return done; });
+    })));
+    try {
+      const out = restoreBackup(Buffer.concat(chunks));
+      for (const ds of all) noteVersion(ds, readDataset(ds));
+      broadcast('restored', { created: out.created });
+      console.log(`Restored the backup from ${out.created || 'an unknown date'}; the data as it was is in ${out.safety}.`);
+      sendJSON(res, 200, { ok: true, ...out });
+    } catch (err) {
+      console.error(`Couldn't restore the backup: ${err.message}`);
+      sendJSON(res, 400, { ok: false, error: err.message });
+    }
+    for (const ds of all) ds.busy = false;
+    release();
+  });
+}
+
 const server = http.createServer((req, res) => {
   const pathname = new URL(req.url, 'http://x').pathname;
   if (req.method === 'GET' && pathname.endsWith('/api/config')) return serveConfig(req, res);
@@ -821,6 +982,8 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && pathname.endsWith('/api/versions')) return sendJSON(res, 200, currentVersions());
   if (req.method === 'POST' && pathname.endsWith('/api/ids')) return serveIds(req, res);
   if (req.method === 'POST' && pathname.endsWith('/api/clear-history')) return serveClearHistory(req, res);
+  if (req.method === 'GET' && pathname.endsWith('/api/backup')) return serveBackup(req, res);
+  if (req.method === 'POST' && pathname.endsWith('/api/restore')) return serveRestore(req, res);
   if (/\/api\/files(\/[^/]+)?$/.test(pathname)) return serveFiles(req, res, pathname);
   const ds = datasetFor(pathname);
   if (ds) {
@@ -898,6 +1061,25 @@ if (clearArg > 0) {
   const out = clearHistory(which, null);
   console.log(`History cleared for ${which === 'all' ? 'every workspace' : `workspace ${which}`}: ${out.removed} date log rows removed, ${out.copies} daily copies reset${out.archive ? `; the files as they were are in ${out.archive}` : ''}.`);
   process.exit(0);
+}
+// node server.js --backup [file]: write a full backup (to the file, or tracker-backup-<when>.json here).
+// node server.js --restore <file>: restore one (the .json a backup made). Both exit when done; stop the app before restoring.
+const backupArg = process.argv.indexOf('--backup');
+if (backupArg > 0) {
+  const file = path.resolve(process.argv[backupArg + 1] || backupName());
+  fs.writeFileSync(file, buildBackup());
+  console.log(`Backup written to ${file}`);
+  process.exit(0);
+}
+const restoreArg = process.argv.indexOf('--restore');
+if (restoreArg > 0) {
+  const file = process.argv[restoreArg + 1];
+  if (!file) { console.error('Usage: node server.js --restore <backup .json>'); process.exit(1); }
+  try {
+    const out = restoreBackup(fs.readFileSync(file));
+    console.log(`Restored ${out.files} files from the backup made ${out.created || 'at an unknown date'}. The data as it was is in ${out.safety}.`);
+    process.exit(0);
+  } catch (err) { console.error(`Couldn't restore ${file}: ${err.message}`); process.exit(1); }
 }
 checkFiles();
 server.listen(PORT, () => {
