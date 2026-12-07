@@ -1893,8 +1893,8 @@ function rollUpSummaries(items = state.items) {
   const roll = (m) => {
     if (done.has(m.id)) return;
     done.add(m.id);
+    for (const k of kids.get(m.id) || []) if (isSummary(k)) roll(k); // a nested summary first, so its dates count
     const under = (kids.get(m.id) || []).filter(k => k.start && k.end);
-    for (const k of under) if (isSummary(k)) roll(k);
     if (!isSummary(m) || !under.length) return;
     m.start = under.reduce((a, k) => (k.start < a ? k.start : a), under[0].start);
     m.end = under.reduce((a, k) => (k.end > a ? k.end : a), under[0].end);
@@ -7166,18 +7166,19 @@ function downloadReportsCSV() {
 // item's value alone. Links (parent, depends on, needed by) name an item by its ref.
 
 const IMPORT_FIELDS = ['ref', 'title', 'type', 'description', 'stream', 'substream', 'owner', 'start', 'end', 'status', 'parent', 'summary', 'deps',
-  'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url', 'key_results', 'metric_measures', 'top_level', 'id'];
+  'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url', 'key_results', 'metric_measures', 'top_level', 'level', 'id'];
 const IMPORT_DATES = ['start', 'end', 'baseline_start', 'baseline_end'];
 const importFieldLabel = (k) => ({
-  ref: 'Ref', title: 'Title', type: `Type (${T.top}, ${T.milestone} or ${T.task})`, description: 'Description', stream: 'Stream',
+  ref: 'Ref', title: 'Title', type: `Type (${T.top}, ${T.milestone}, ${T.task} or summary)`, description: 'Description', stream: 'Stream',
   substream: 'Sub-stream', owner: 'Owner', start: 'Start date', end: `End date / ${T.milestone} date`, status: 'RAG',
-  parent: `Needed by (${T.milestone} ref)`, summary: 'Parent summary (ref)', deps: 'Depends on (refs)',
+  parent: `Needed by (${T.milestone} ref)`, summary: 'Parent summary (ref or title)', deps: 'Depends on (refs)',
   baseline_start: 'Baseline start', baseline_end: `Baseline end / ${T.milestone} baseline date`, gitlab_url: 'GitLab URL', use_case_url: 'Use case URL', key_results: 'Key results', metric_measures: 'Metric measures',
-  top_level: `Top level ${T.milestone} (yes or no)`, id: 'ID (used to match links)',
+  top_level: `Top level ${T.milestone} (yes or no)`, level: 'Outline level (1 = top; puts rows under the summary above)', id: 'ID (used to match links)',
 }[k]);
 // Headings are compared with everything but letters and digits removed.
 const IMPORT_ALIASES = {
   id: ['id', 'itemid', 'uniqueid', 'uid'],
+  level: ['outlinelevel', 'level', 'indent', 'indentlevel', 'hierarchylevel', 'depth', 'wbslevel'],
   ref: ['ref', 'reference', 'refno', 'wbs', 'no', 'number', 'key', 'outlinenumber'],
   title: ['title', 'name', 'milestone', 'milestonename', 'task', 'taskname', 'item', 'itemname', 'summary', 'deliverable', 'activity', 'activityname'],
   type: ['type', 'kind', 'itemtype', 'milestoneortask'],
@@ -7287,10 +7288,11 @@ const localDateOrder = () => (/^en-(us|ph)|^(fil|es-us)/i.test(navigator.languag
 function readType(v) {
   const s = v.trim().toLowerCase();
   if (!s) return '';
+  if (/^summar(y|ies)( tasks?| rows?| bars?)?$/.test(s)) return 'summary';
   if ([T.top, T.tops].some(w => w.toLowerCase() === s) || /^top ?level( milestones?)?$|^(key|major) milestones?$/.test(s)) return 'top';
   if ([T.task, T.tasks].some(w => w.toLowerCase() === s) || /^(no|n|false)$/.test(s)) return 'task';
   if ([T.milestone, T.milestones].some(w => w.toLowerCase() === s) || /^(yes|y|true)$/.test(s)) return 'milestone';
-  if (/^(t|tasks?|bars?|activit(y|ies)|phases?|work ?packages?|ranges?|summary( task)?)$/.test(s)) return 'task';
+  if (/^(t|tasks?|bars?|activit(y|ies)|phases?|work ?packages?|ranges?)$/.test(s)) return 'task';
   if (/^(m|milestones?|gates?|checkpoints?|deliverables?|points?|key dates?)$/.test(s)) return 'milestone';
   return null;
 }
@@ -7346,7 +7348,7 @@ function planImport() {
       dates[k] = d || '';
     }
     let type = has('type') ? readType(cell('type')) : '';
-    if (type === null) { row.notes.push(`Type “${cell('type')}” isn't ${withArticle(T.top)}, ${withArticle(T.milestone)} or ${withArticle(T.task)}; worked out from the dates`); type = ''; }
+    if (type === null) { row.notes.push(`Type “${cell('type')}” isn't ${withArticle(T.top)}, ${withArticle(T.milestone)}, ${withArticle(T.task)} or a summary; worked out from the dates`); type = ''; }
     // Only one date: a new item is a milestone on it, an existing one keeps its type.
     let { start, end } = dates;
     if (start && end && end < start) { [start, end] = [end, start]; row.notes.push('The end date was before the start date, so they were swapped'); }
@@ -7359,7 +7361,9 @@ function planImport() {
       end ||= t?.end || start;
       if (end < start) { if (dates.end) start = end; else end = start; }
     }
-    if (row.action === 'add' && !end) { row.action = 'skip'; row.notes.push('No date'); }
+    // A summary needs no dates of its own (they come from what's under it). A row with no date may
+    // still turn out to be one, once the links show what's under it: decided after they're read.
+    if (row.action === 'add' && !end) row.noDate = true;
     if (!t || type !== t.type) f.type = type;
     if (!t || start !== t.start) f.start = start;
     if (!t || end !== t.end) f.end = end;
@@ -7414,6 +7418,28 @@ function planImport() {
   const legacyIds = wsCol >= 0 && has('id') && has('parent') && imp.rows[0][col.parent].toLowerCase().replace(/[^a-z]/g, '') === 'parent';
   const resolve = (tok) => (tok.startsWith('#') ? byId(tok.slice(1))
     : legacyIds ? byId(tok) || byRef(tok) : byRef(tok)) || null;
+  // A parent can also be named by its title, as a generated file's summary rows have no ref or id:
+  // a title used once in the file, otherwise once among the workspace's summaries.
+  const byTitle = (tok) => {
+    const k = tok.toLowerCase();
+    const inFile = live.filter(r => (r.fields.title || r.target?.title || '').toLowerCase() === k);
+    if (inFile.length) return inFile.length === 1 ? inFile[0] : null;
+    const inWs = state.items.filter(m => m.workspace_id === state.workspaceId && m.title.toLowerCase() === k && (isSummary(m) || isRanged(m.type)));
+    return inWs.length === 1 ? inWs[0] : null;
+  };
+  // An outline level column puts each row under the nearest row above it one level up (as MS Project does).
+  if (has('level')) {
+    const stack = [];
+    for (const r of live) {
+      const lv = parseInt(String(data[r.line - (imp.hasHeader ? 2 : 1)][col.level] ?? '').trim(), 10);
+      if (!(lv >= 1)) continue;
+      stack.length = lv;
+      stack[lv - 1] = r;
+      const up = stack[lv - 2];
+      if (lv > 1 && !up) r.notes.push(`Outline level ${lv} with no row at level ${lv - 1} above it`);
+      if (up && !r.links?.summary) r.summary = up;
+    }
+  }
   for (const r of live) {
     if (!r.links) continue;
     if (r.links.parent) {
@@ -7421,7 +7447,7 @@ function planImport() {
       if (!r.parent) r.notes.push(`Needed by “${r.links.parent}”, which isn't in the file or this workspace`);
     }
     if (r.links.summary) {
-      r.summary = resolve(r.links.summary);
+      r.summary = resolve(r.links.summary) || byTitle(r.links.summary);
       if (!r.summary) r.notes.push(`Parent “${r.links.summary}”, which isn't in the file or this workspace`);
     }
     if (r.links.deps) {
@@ -7430,6 +7456,22 @@ function planImport() {
       if (missing.length) r.notes.push(`Depends on ${missing.join(', ')}, not found`);
       r.deps = r.deps.map(([, x]) => x).filter(Boolean);
     }
+  }
+  // A row with no date is kept only as a summary over rows that are kept (their dates become its
+  // dates); otherwise it's skipped. Repeated, as skipping one row can leave a summary above it empty.
+  for (let changed = true; changed;) {
+    changed = false;
+    const parents = new Set(live.filter(r => r.action !== 'skip' && r.summary).map(r => r.summary));
+    for (const r of live) {
+      if (!r.noDate || r.action === 'skip' || parents.has(r)) continue;
+      r.action = 'skip';
+      r.notes.push(r.fields.type === 'summary' ? 'A summary with no date and nothing under it' : 'No date');
+      changed = true;
+    }
+  }
+  for (const r of live) if (r.noDate && r.action !== 'skip') {
+    r.fields.type = 'summary';
+    r.notes.push('Dates and RAG come from the items under it');
   }
   // An update that changes nothing, links included, is left alone.
   const idOf = (x) => (x.line ? x.target?.id : x.id);

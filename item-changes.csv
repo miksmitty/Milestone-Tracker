@@ -90,3 +90,13 @@ id,at,by,workspace_id,item_id,ref,title,field,from,to,action
 150,2026-12-07T18:02:20.079Z,,1,15,4.6,Security Pen Test,rag,Red,Complete,Changed
 151,2026-12-07T18:04:45.045Z,,1,224,,Testing,rag,Complete,Amber,Changed
 152,2026-12-07T18:04:45.045Z,,1,14,4.5,Integration Testing,rag,Complete,Amber,Changed
+153,2026-12-07T19:26:44.647Z,,1,280,,Phase A,,,,Added
+154,2026-12-07T19:26:44.647Z,,1,281,,Design,,,,Added
+155,2026-12-07T19:26:44.647Z,,1,282,,Sub phase,,,,Added
+156,2026-12-07T19:26:44.647Z,,1,283,,Build,,,,Added
+157,2026-12-07T19:26:44.647Z,,1,284,,Done,,,,Added
+158,2026-12-07T19:26:47.519Z,,1,280,,Phase A,,,,Deleted
+159,2026-12-07T19:26:47.519Z,,1,281,,Design,,,,Deleted
+160,2026-12-07T19:26:47.519Z,,1,282,,Sub phase,,,,Deleted
+161,2026-12-07T19:26:47.519Z,,1,283,,Build,,,,Deleted
+162,2026-12-07T19:26:47.519Z,,1,284,,Done,,,,Deleted

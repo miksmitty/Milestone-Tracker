@@ -145,3 +145,23 @@ id,at,by,workspace_id,item_id,ref,title,field,from,to,days,action,via,note
 862,2026-12-07T18:00:15.500Z,,1,250,,Build Phase,end,,2026-08-29,,Added,Items table,Grouped 2 items under the new summary “Build Phase”
 863,2026-12-07T18:00:43.796Z,,1,252,,Data Migration,start,,2026-06-23,,Added,Items table,Grouped 2 items under the new summary “Data Migration”
 864,2026-12-07T18:00:43.796Z,,1,252,,Data Migration,end,,2026-10-07,,Added,Items table,Grouped 2 items under the new summary “Data Migration”
+865,2026-12-07T19:26:44.644Z,,1,280,,Phase A,start,,2027-04-01,,Added,Import,Imported: 5 added
+866,2026-12-07T19:26:44.644Z,,1,280,,Phase A,end,,2027-05-30,,Added,Import,Imported: 5 added
+867,2026-12-07T19:26:44.644Z,,1,281,,Design,start,,2027-04-01,,Added,Import,Imported: 5 added
+868,2026-12-07T19:26:44.644Z,,1,281,,Design,end,,2027-04-20,,Added,Import,Imported: 5 added
+869,2026-12-07T19:26:44.644Z,,1,282,,Sub phase,start,,2027-04-21,,Added,Import,Imported: 5 added
+870,2026-12-07T19:26:44.644Z,,1,282,,Sub phase,end,,2027-05-30,,Added,Import,Imported: 5 added
+871,2026-12-07T19:26:44.644Z,,1,283,,Build,start,,2027-04-21,,Added,Import,Imported: 5 added
+872,2026-12-07T19:26:44.644Z,,1,283,,Build,end,,2027-05-30,,Added,Import,Imported: 5 added
+873,2026-12-07T19:26:44.644Z,,1,284,,Done,start,,2027-05-30,,Added,Import,Imported: 5 added
+874,2026-12-07T19:26:44.644Z,,1,284,,Done,end,,2027-05-30,,Added,Import,Imported: 5 added
+875,2026-12-07T19:26:47.518Z,,1,280,,Phase A,start,2027-04-01,,,Deleted,Undo,Undone: Imported: 5 added
+876,2026-12-07T19:26:47.518Z,,1,280,,Phase A,end,2027-05-30,,,Deleted,Undo,Undone: Imported: 5 added
+877,2026-12-07T19:26:47.518Z,,1,281,,Design,start,2027-04-01,,,Deleted,Undo,Undone: Imported: 5 added
+878,2026-12-07T19:26:47.518Z,,1,281,,Design,end,2027-04-20,,,Deleted,Undo,Undone: Imported: 5 added
+879,2026-12-07T19:26:47.518Z,,1,282,,Sub phase,start,2027-04-21,,,Deleted,Undo,Undone: Imported: 5 added
+880,2026-12-07T19:26:47.518Z,,1,282,,Sub phase,end,2027-05-30,,,Deleted,Undo,Undone: Imported: 5 added
+881,2026-12-07T19:26:47.518Z,,1,283,,Build,start,2027-04-21,,,Deleted,Undo,Undone: Imported: 5 added
+882,2026-12-07T19:26:47.518Z,,1,283,,Build,end,2027-05-30,,,Deleted,Undo,Undone: Imported: 5 added
+883,2026-12-07T19:26:47.518Z,,1,284,,Done,start,2027-05-30,,,Deleted,Undo,Undone: Imported: 5 added
+884,2026-12-07T19:26:47.518Z,,1,284,,Done,end,2027-05-30,,,Deleted,Undo,Undone: Imported: 5 added
