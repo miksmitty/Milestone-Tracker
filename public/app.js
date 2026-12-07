@@ -1279,9 +1279,16 @@ function milestoneProgress(m) {
   return { pct: Math.floor((doneDays / total) * 100), doneDays, total, doneCount: done.length, count: tasks.length };
 }
 
+function rangeStartBefore(d, spanDays) {
+  const pad = Math.round(Math.min(14, Math.max(4, spanDays * 0.03)));
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - pad);
+}
 function autoRange() {
   const shown = state.items.filter(ganttMatches);
-  const dates = (shown.length ? shown : state.items).flatMap(m => [parseDate(m.start), parseDate(m.end)]).filter(Boolean);
+  // what the plan draws of them: items inside a folded stream or a collapsed summary aren't drawn
+  // (a summary's bar spans them), so they don't stretch the range
+  const drawn = outlineShown(shown.map(m => ({ ...m, _s: parseDate(m.start), _e: parseDate(m.end), _task: isTask(m) })).filter(m => m._s && m._e)).shown;
+  const dates = (drawn.length ? drawn : shown.length ? shown : state.items).flatMap(m => [parseDate(m.start), parseDate(m.end)]).filter(Boolean);
   if (!dates.length) {
     const now = new Date();
     state.rangeStart = new Date(now.getFullYear(), 0, 1);
@@ -1289,8 +1296,9 @@ function autoRange() {
   } else {
     const min = new Date(Math.min(...dates));
     const max = new Date(Math.max(...dates));
-    // month-aligned, padded by ~half a month each side
-    state.rangeStart = new Date(min.getFullYear(), min.getMonth(), 1 - 14);
+    // a little room before the first item (3% of the span, 4 to 14 days); more after the last,
+    // to the end of its month and half a month on, as labels run on to the right
+    state.rangeStart = rangeStartBefore(min, (max - min) / MS_DAY);
     state.rangeEnd = new Date(max.getFullYear(), max.getMonth() + 1, 14);
   }
   document.getElementById('range-start').value = fmtISO(state.rangeStart);
@@ -1307,7 +1315,7 @@ function growRangeTo(ids) {
     const m = itemById(id);
     const s = m && parseDate(m.start), e = m && parseDate(m.end);
     if (!s || !e) continue;
-    if (s < state.rangeStart) { state.rangeStart = new Date(s.getFullYear(), s.getMonth(), 1 - 14); grown = true; }
+    if (s < state.rangeStart) { state.rangeStart = rangeStartBefore(s, (state.rangeEnd - s) / MS_DAY); grown = true; }
     if (e > state.rangeEnd) { state.rangeEnd = new Date(e.getFullYear(), e.getMonth() + 1, 14); grown = true; }
   }
   if (!grown) return false;
@@ -2349,7 +2357,8 @@ function renderGantt() {
   const { shown: items, folded: foldedIn } = outlineShown(dated.filter(inRange));
   renderGanttFilters();
   refreshLastChange();
-  renderOutsideNote(dated.filter(m => !inRange(m)));
+  // only what would be drawn: an item hidden by a fold or a collapsed summary isn't missing
+  renderOutsideNote(outlineShown(dated.filter(m => !inRange(m)).map(m => ({ ...m }))).shown);
 
   const totalDays = Math.max(1, (state.rangeEnd - state.rangeStart) / MS_DAY);
   const chartW = totalDays * state.pxPerDay;
@@ -13581,7 +13590,8 @@ function palPages() {
     ['editor', `${T.Items} · ${ws.name}`], ['reports', `Reports · ${ws.name}`], ['due', `Reports due · ${ws.name}`], ['weekly', `Weekly updates · ${ws.name}`],
     ['raid', `RAID · ${ws.name}`], ['meetings', `Meetings · ${ws.name}`], ['actions', `Meeting actions · ${ws.name}`],
     ['changes', `What changed · ${ws.name}`], ['dates', `Date log · ${ws.name}`], ['streams', `Streams · ${ws.name}`],
-  ].map(([view, label]) => ({ kind: 'page', view, label, hay: label.toLowerCase() }));
+  ].map(([view, label]) => ({ kind: 'page', view, label, hay: label.toLowerCase() }))
+    .concat({ kind: 'page', view: 'freezes', label: 'Change freezes', sub: 'Every workspace', hay: 'change freezes freeze blackout settings' });
 }
 
 function palSearch(q) {
@@ -13650,7 +13660,7 @@ function renderPalette() {
       sub = '<span>Workspace</span>';
     } else {
       main = escAttr(h.label);
-      sub = '<span>Page</span>';
+      sub = `<span>${escAttr(h.sub || 'Page')}</span>`;
     }
     return `<li role="option" id="pal-${i}" data-i="${i}" aria-selected="${i === palSel}" class="${i === palSel ? 'sel' : ''}"><span class="pal-main">${main}</span><span class="pal-sub">${sub}</span></li>`;
   };
@@ -13676,6 +13686,7 @@ async function pickPalette(i) {
   if (!h) return;
   document.getElementById('palette').close();
   if (h.kind === 'page') {
+    if (h.view === 'freezes') return openFreezeDialog();
     if (h.view === 'due' || h.view === 'weekly') { rptMode = h.view; return switchView('reports'); }
     if (h.view === 'reports') rptMode = 'all';
     if (h.view === 'actions') { setMeetingsMode('actions'); return switchView('meetings'); }
@@ -14075,6 +14086,7 @@ function wireEvents() {
   document.getElementById('toggle-today').onchange = (e) => { state.showToday = e.target.checked; renderGantt(); };
   document.getElementById('toggle-freezes').onchange = (e) => { state.showFreezes = e.target.checked; renderGantt(); };
   document.getElementById('edit-freezes').onclick = () => { closeMenus(); openFreezeDialog(); };
+  document.getElementById('pg-edit-freezes').onclick = openFreezeDialog;
   document.getElementById('toggle-deps').onchange = (e) => { state.showDeps = e.target.checked; saveAppPrefs({ showDeps: state.showDeps }); renderGantt(); };
   document.getElementById('link-mode').onchange = (e) => { state.linkMode = e.target.value; saveAppPrefs({ linkMode: state.linkMode }); renderGantt(); };
   document.getElementById('toggle-baseline').onchange = (e) => { state.showBaseline = e.target.checked; saveAppPrefs({ showBaseline: state.showBaseline }); renderGantt(); };

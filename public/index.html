@@ -861,6 +861,10 @@
           <button type="button" id="pg-clear-history" class="btn btn-danger btn-sm">Clear this workspace…</button>
           <button type="button" id="pg-clear-all-history" class="btn btn-danger btn-sm">Every workspace…</button>
         </div>
+        <div id="pg-freezes" class="span3 pg-history">
+          <div><strong class="pg-history-title">Change freezes</strong><span>Periods when nothing should go live, shaded on every workspace’s plan. They’re company wide, so a change here shows in every workspace. Also under <b>View → Change freezes</b> on the plan.</span></div>
+          <button type="button" id="pg-edit-freezes" class="btn btn-sm">Edit change freezes…</button>
+        </div>
         <div id="pg-backup" class="span3 pg-history">
           <div><strong class="pg-history-title">Backup and restore</strong><span>A backup is one <code>.json</code> file of everything the app stores, for every workspace: the data, the Date log and change history, attached files, the daily copies, and the title and logo. Restoring one puts it all back as it was; the data as it is now is kept in <code>backups/</code> first, so a restore can be undone.</span></div>
           <a id="pg-backup-download" class="btn btn-sm" href="api/backup" download>Download backup</a>
