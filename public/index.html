@@ -520,7 +520,6 @@
             </div>
             <div class="pop-field"><span>Link lines</span>
               <label class="check" title="Lines from each item to the items it depends on"><input type="checkbox" id="toggle-deps" checked /> Dependencies</label>
-              <label class="check" title="Lines from each item to the item it rolls up to"><input type="checkbox" id="toggle-rollups" /> Roll-ups</label>
               <select id="link-mode" aria-label="When to show the link lines">
                 <option value="all">Always show</option>
                 <option value="hover">Only for the item under the pointer</option>
@@ -528,11 +527,10 @@
               </select>
             </div>
             <div class="pop-field"><span>Streams</span>
-              <div class="pop-seg"><button type="button" id="fold-all" title="Fold every stream into a summary: activity bars and key milestones, for a high-level view">Fold all</button><button type="button" id="unfold-all">Unfold all</button></div>
-              <select id="fold-level" aria-label="What a folded stream shows" title="What a folded stream shows">
-                <option value="subs">Folded: sub-streams and key milestones</option>
-                <option value="milestones">Folded: key milestones only</option>
-              </select>
+              <div class="pop-seg"><button type="button" id="fold-all" title="Fold every stream to its outline's top: its summaries (collapsed) and top level milestones, for a high-level view">Fold all</button><button type="button" id="unfold-all">Unfold all</button></div>
+            </div>
+            <div class="pop-field"><span>Summaries</span>
+              <div class="pop-seg"><button type="button" id="collapse-summaries" title="Show each summary as its bar alone">Collapse all</button><button type="button" id="expand-summaries" title="Show everything under each summary">Expand all</button></div>
             </div>
             <div class="pop-field"><span>Baseline</span>
               <div class="pop-btns">
@@ -597,6 +595,12 @@
       <p>Drag <span data-term="item">item</span> to move it, or either end of a bar to change its start or end: whatever depends on it moves too, and <b>Undo</b> takes it back. Click a stream’s name to fold it into a summary: its activity and key milestones.</p>
       <p><b>Filter</b>, <b>Sort</b> and <b>View</b> set what’s shown and how; the link button copies this view with its filters, and <b>PNG</b> downloads it as an image.</p>
     </div>
+    <div id="gantt-selbar" class="bulk-bar gantt-selbar" hidden>
+      <span id="gsel-count" class="bulk-count"></span>
+      <button type="button" id="gsel-group" class="btn btn-sm btn-primary" title="Put the selected items under a new summary: a bar over them, from the first start to the last end (MS Project’s Insert Summary Task)">Group under new summary…</button>
+      <button type="button" id="gsel-outdent" class="btn btn-sm" title="Move up a level, out of the summary it’s under">⇤ Outdent</button>
+      <button type="button" id="gsel-clear" class="btn btn-sm btn-ghost" title="Esc">Clear selection</button>
+    </div>
     <div id="gantt-scroll" class="gantt-scroll">
       <div id="gantt-container"></div>
     </div>
@@ -606,12 +610,11 @@
         <span class="legend-item"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 1 L13 7 L7 13 L1 7 Z" fill="#8e8d83"/></svg> <span data-term="Milestone">Milestone</span></span>
         <span class="legend-item"><i class="bar"></i> <span data-term="Task">Task</span></span>
         <span class="legend-item" id="legend-deps"><svg width="26" height="10"><path d="M1 5 H19" stroke="#0f8b8d" stroke-width="1.5"/><path d="M18 1 L25 5 L18 9 Z" fill="#0f8b8d"/></svg> Depends on</span>
-        <span class="legend-item" id="legend-rollups"><svg width="26" height="10"><path d="M1 5 H19" stroke="#7c3aed" stroke-width="1.5" stroke-dasharray="4 3"/><path d="M18 1 L25 5 L18 9 Z" fill="#7c3aed"/></svg> Rolls up to</span>
         <span class="legend-item" id="legend-baseline" hidden><i class="bar bar-base"></i> Baseline</span>
         <span class="legend-item" id="legend-critical" hidden><svg width="26" height="10"><path d="M1 5 H25" stroke="#e60000" stroke-width="2.4"/></svg> Critical path</span>
         <span class="legend-item"><i class="late-dot"></i> Overdue</span>
         <span class="legend-item"><i class="tl-ring"></i> <span data-term="Top">Top level milestone</span></span>
-        <span class="legend-item"><i class="clash-flag"></i> Roll-up clash (flagged)</span>
+        <span class="legend-item"><i class="clash-flag"></i> Milestone clash (flagged)</span>
       </span>
       <span id="g-last" class="g-last" hidden></span>
     </div>
@@ -625,7 +628,7 @@
           <label title="Just RAG and dates — the things that change week to week"><input type="radio" name="grid-mode" value="quick" /><span>Quick update</span></label>
           <label title="Every field, including title, streams and links"><input type="radio" name="grid-mode" value="full" /><span>All fields</span></label>
         </div>
-        <label class="tree-toggle" title="Show each item under the one it rolls up to, indented"><input type="checkbox" id="grid-tree" /><span>Show hierarchy</span></label>
+        <label class="tree-toggle" title="Show each item under its parent summary, indented, as in MS Project"><input type="checkbox" id="grid-tree" /><span>Show hierarchy</span></label>
         <span id="grid-count" class="grid-count"></span>
         <button id="btn-clear-filters" class="btn btn-ghost" hidden>Clear filters</button>
         <span class="autosave-note">Changes save automatically</span>
@@ -647,6 +650,9 @@
       <label class="bulk-set">Set <select id="bulk-field"></select></label>
       <span id="bulk-value" class="bulk-value"></span>
       <button type="button" id="bulk-apply" class="btn btn-sm btn-primary">Apply</button>
+      <button type="button" id="bulk-group" class="btn btn-sm" title="Put the selected items under a new summary: a bar over them, from the first start to the last end (MS Project’s Insert Summary Task)">Group under new summary…</button>
+      <button type="button" id="bulk-indent" class="btn btn-sm" title="Put each selected item under the one above it, which becomes a summary (MS Project’s Indent)">⇥ Indent</button>
+      <button type="button" id="bulk-outdent" class="btn btn-sm" title="Move up a level, out of the summary it’s under">⇤ Outdent</button>
       <span class="spacer"></span>
       <button type="button" id="bulk-delete" class="btn btn-sm btn-danger">Delete selected</button>
       <button type="button" id="bulk-clear" class="btn btn-sm btn-ghost">Clear selection</button>
@@ -734,12 +740,13 @@
         <label>Stream<select name="stream_id"></select><input name="newstream" placeholder="New stream name" title="Esc to pick an existing stream" hidden /></label>
         <label>Sub-stream<input name="substream" list="ed-substream-list" /></label>
         <label>Owner<input name="owner" list="owner-list" /></label>
-        <label title="A milestone has one date and is drawn as a diamond; a top level milestone is also under change control. A task has a start and end and is drawn as a bar. Change the type to switch between them.">Type<select name="type"></select></label>
+        <label title="A milestone has one date and is drawn as a diamond; a top level milestone is also under change control. A task has a start and end and is drawn as a bar. A summary is a bar over the items under it, with their dates and RAG. Change the type to switch between them.">Type<select name="type"></select></label>
         <label id="ed-start">Start<input name="start" type="date" /></label>
         <label><span id="ed-end-label">End</span><input name="end" type="date" /></label>
         <label id="ed-dur" title="Working days (Monday to Friday), counting the start and end day. Type a number, or weeks such as 2w, to set the end date from the start.">Duration (working days)<input name="duration" inputmode="numeric" autocomplete="off" placeholder="e.g. 10 or 2w" /></label>
         <label>RAG<select name="status"></select></label>
-        <div class="field"><span class="field-label">Rolls up to</span><input type="hidden" name="parent" /><div id="ed-parent" class="deps"></div></div>
+        <p id="ed-sum-note" class="span3 ed-sum-note" hidden></p>
+        <label title="The summary it sits under, as in MS Project: a summary is a bar over its items, running from the first start to the last end.">Parent<select name="summary_id"></select></label>
         <div class="span3 field"><span class="field-label">Depends on</span><div id="ed-deps" class="deps"></div></div>
         <label class="span3">GitLab URL<input name="gitlab_url" type="url" placeholder="https://gitlab.example.com/group/project" /></label>
         <label class="span3">Use case URL<input name="use_case_url" type="url" placeholder="https://…" /></label>
@@ -1213,11 +1220,27 @@
     </form>
   </dialog>
 
+  <dialog id="ask-dialog" class="edit-dialog tl-dialog ask-dialog">
+    <form method="dialog">
+      <header class="dlg-head">
+        <h2 id="ask-heading"></h2>
+        <button value="cancel" class="dlg-close" title="Cancel">✕</button>
+      </header>
+      <div id="ask-intro"></div>
+      <label class="ask-field"><span id="ask-label"></span><input id="ask-input" autocomplete="off" /></label>
+      <footer class="dlg-foot">
+        <span class="spacer"></span>
+        <button value="cancel" class="btn">Cancel</button>
+        <button value="ok" class="btn btn-primary" id="ask-ok">OK</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="ru-dialog" class="edit-dialog tl-dialog ru-dialog">
     <form method="dialog">
       <header class="dlg-head">
-        <span class="type-badge upd">Rolls up</span>
-        <h2 id="ru-heading">A milestone now finishes before what rolls up to it</h2>
+        <span class="type-badge upd">Clash</span>
+        <h2 id="ru-heading">A milestone now falls before what it depends on</h2>
         <button value="cancel" class="dlg-close" title="Cancel">✕</button>
       </header>
       <p class="cf-intro">Choose for each one: move it later so everything fits, or keep its date and flag the clash. Flagged clashes show in red until they're resolved.</p>

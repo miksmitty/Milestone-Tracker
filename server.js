@@ -57,7 +57,7 @@ const DATASETS = {
   },
   '/api/milestones': {
     file: path.join(DATA_DIR, 'milestones.csv'),
-    header: 'id,workspace_id,ref,title,type,description,stream_id,substream,owner,start,end,rag,parent,depends_on,baseline_start,baseline_end,gitlab_url,use_case_url,key_results,metric_measures\n',
+    header: 'id,workspace_id,ref,title,type,description,stream_id,substream,owner,start,end,rag,depends_on,baseline_start,baseline_end,gitlab_url,use_case_url,key_results,metric_measures,summary_id\n',
     audited: true, // date changes are logged to date-changes.csv
   },
   '/api/reports': {

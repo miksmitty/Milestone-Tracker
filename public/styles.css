@@ -359,7 +359,9 @@ select.status-sel { font-weight: 700; }
 .usecase-dot::after { content: ''; position: absolute; left: 3.5px; top: 2.5px; width: 5px; height: 7px; background: var(--panel); clip-path: polygon(0 0, 64% 0, 100% 26%, 100% 100%, 0 100%); }
 .tl-ring { width: 12px; height: 12px; border-radius: 50%; display: inline-block; border: 1.5px solid var(--text); vertical-align: -1px; box-sizing: border-box; }
 .q-links { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12.5px; margin-top: 8px; }
+.q-links span { min-width: 0; max-width: 100%; }
 .q-links a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.url-link { overflow-wrap: anywhere; } /* a long address that isn't shortened (not a web link) still wraps */
 .late-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; border: 2px solid #e60000; box-shadow: inset 0 0 0 2px #fff; background: #e60000; }
 .table-wrap { overflow-x: auto; }
 #editor-table { table-layout: fixed; }
@@ -397,7 +399,7 @@ tr.shifted td { animation: shifted 2.5s ease-out; }
 .gantt-item { cursor: pointer; }
 #gantt-container .gantt-grip { cursor: ew-resize; }
 .gantt-item:hover { filter: brightness(1.06); }
-.gantt-item:hover text { text-decoration: underline; text-decoration-color: var(--faint); }
+.gantt-item:hover text:not(.halo-back) { text-decoration: underline; text-decoration-color: var(--faint); }
 
 .tip {
   position: fixed; z-index: 50; pointer-events: none; opacity: 0; visibility: hidden;
@@ -410,6 +412,7 @@ tr.shifted td { animation: shifted 2.5s ease-out; }
 .tip-ref { color: var(--accent); }
 .tip-row { display: flex; gap: 7px; align-items: center; margin-top: 5px; }
 .tip-muted { color: var(--muted); }
+.tip-url { display: block; overflow-wrap: anywhere; }
 .tip-desc {
   margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line); color: var(--text-2);
   white-space: pre-line; overflow-wrap: anywhere;
@@ -1440,7 +1443,7 @@ button.cm-quote:hover { background: var(--hover); }
 #gantt-container:focus { outline: none; }
 #gantt-container:focus-visible { box-shadow: inset 0 0 0 2px rgba(230,0,0,.35); border-radius: 12px; }
 #gantt-container .gantt-item.kb > :is(rect, path, circle):not(.gantt-baseline, .gantt-grip) { stroke: var(--accent); stroke-width: 2.6px; }
-#gantt-container .gantt-item.kb > text { text-decoration: underline; text-decoration-color: var(--accent); }
+#gantt-container .gantt-item.kb > :is(text, .halo-wrap > text:not(.halo-back)) { text-decoration: underline; text-decoration-color: var(--accent); }
 #gantt-container.dragging, #gantt-container.dragging * { cursor: grabbing !important; }
 #gantt-container.dragging .gantt-item:hover { filter: none; }
 
@@ -2071,3 +2074,27 @@ mark { background: var(--flash); color: inherit; border-radius: 2px; padding: 0 
 
 /* a PNG is being drawn in the light theme: colours change at once */
 :root[data-exporting] *, :root[data-exporting] *::before, :root[data-exporting] *::after { transition: none !important; }
+
+/* summaries (as in MS Project): a bar over the items indented under them */
+.type-badge.sum { background: var(--chip); color: var(--text); }
+.rag-pick.q-locked { pointer-events: none; opacity: .55; }
+.ed-sum-note { margin: 0; font-size: 12.5px; color: var(--text-2); }
+.summary-toggle { cursor: pointer; }
+.summary-toggle:hover path, .summary-toggle:focus-visible path { stroke: var(--accent); }
+.summary-toggle:focus { outline: none; }
+
+/* asks for a name or a word (in place of the browser's prompt, which some browsers block) */
+.ask-dialog { width: min(460px, 92vw); }
+.ask-dialog #ask-intro p { font-size: 13px; color: var(--text-2); margin: 0 0 10px; white-space: pre-line; }
+.ask-field { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 14px; font-size: 12px; color: var(--text-2); }
+.ask-field input { font: inherit; font-size: 14px; padding: 7px 9px; }
+
+/* items selected on the plan (⌘/Ctrl/Shift-click), and the bar that acts on them */
+#gantt-container .gantt-item.picked > :is(rect, path, circle):not(.gantt-baseline, .gantt-grip, .knock-halo) { stroke: var(--accent); stroke-width: 2.6px; stroke-dasharray: 5 2; }
+#gantt-container .gantt-item.picked > :is(text, .halo-wrap > text) { font-weight: 700; }
+#gantt-container .gantt-item.picked > :is(text, .halo-wrap > text:not(.halo-back)) { fill: var(--accent); }
+.gantt-selbar { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 40; margin: 0;
+  background: var(--panel); box-shadow: 0 8px 28px rgba(0, 0, 0, .28); }
+.q-parent { display: flex; align-items: center; gap: 8px; margin: 8px 0 2px; }
+.q-parent .q-label { margin: 0; }
+.q-parent select { flex: 1; min-width: 0; font: inherit; font-size: 12.5px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel); color: var(--text); }

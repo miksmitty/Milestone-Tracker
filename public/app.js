@@ -2,11 +2,13 @@
  * Every item has a type: a milestone has a single date (start = end, drawn as a diamond; a top
  * level milestone is one under change control, drawn as a diamond in a ring);
  * a task runs from start to end inclusive (drawn as a bar). Moving either date of a
- * milestone moves the milestone; changing the type is how an item gets a date range. Tasks can roll up to a milestone, and any
- * item can depend on others (finish-to-start) — date changes cascade downstream.
+ * milestone moves the milestone; changing the type is how an item gets a date range. A summary
+ * is a bar over the items under it (summary_id), MS Project style. Any item can depend on others
+ * (finish-to-start): date changes cascade downstream to tasks, and a milestone that would fall
+ * before what it depends on asks whether to move or flag the clash.
  *
  * `id` is the primary key: an integer, unique, immutable and never reused. All links
- * (parent, depends_on) reference ids. `ref` (e.g. 4.1) is the human-facing label.
+ * (summary_id, depends_on) reference ids. `ref` (e.g. 4.1) is the human-facing label.
  *
  * Periodic status reports live in a second record set (reports.csv); each report
  * points at the item it covers through `item_id`.
@@ -97,7 +99,7 @@ const GANTT_THEMES = {
   },
 };
 let G = GANTT_THEMES.light;
-const COLUMNS = ['id', 'workspace_id', 'ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'rag', 'parent', 'depends_on', 'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url', 'key_results', 'metric_measures'];
+const COLUMNS = ['id', 'workspace_id', 'ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'rag', 'depends_on', 'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url', 'key_results', 'metric_measures', 'summary_id'];
 const MS_DAY = 86400000;
 
 const state = {
@@ -132,7 +134,6 @@ const state = {
   showToday: true,
   showFreezes: true,    // change freeze periods shaded across every stream
   showDeps: true,       // dependency lines on the Gantt
-  showRollups: false,   // roll-up lines on the Gantt: hidden unless turned on
   linkMode: 'all',      // dependency lines: 'all', 'hover' (only the item under the pointer) or 'none'
   showBaseline: true,
   showCritical: false,  // pick out the critical path: items with no float, and the links between them
@@ -140,8 +141,12 @@ const state = {
 };
 
 // A top level milestone is a milestone under change control: one date, like any milestone.
-const TYPES = ['top', 'milestone', 'task'];
-const isTask = (m) => m.type === 'task';
+// A summary (as in MS Project) is a bar over the items indented under it (summary_id): its dates
+// and RAG come from them (see rollUpSummaries), and it otherwise behaves as a date range.
+const TYPES = ['top', 'milestone', 'task', 'summary'];
+const isRanged = (t) => t === 'task' || t === 'summary'; // types with a start and an end
+const isTask = (m) => isRanged(m.type);
+const isSummary = (m) => m?.type === 'summary';
 
 /* ---- workspace terminology ---- */
 // Each workspace names its things: the generic word (Item), the point-in-time kind (Milestone)
@@ -168,17 +173,17 @@ function makeTerms(p) {
   return t;
 }
 let T = makeTerms();
-const typeLabel = (t) => (t === 'task' ? T.Task : t === 'top' ? T.Top : T.Milestone);
+const typeLabel = (t) => (t === 'task' ? T.Task : t === 'top' ? T.Top : t === 'summary' ? 'Summary' : T.Milestone);
 const typeName = (m) => typeLabel(m.type);
 const typeOptions = (selected) => TYPES.map(t => `<option value="${t}" ${t === selected ? 'selected' : ''}>${escAttr(typeLabel(t))}</option>`).join('');
 // Reads a type as stored in milestones.csv: top level, milestone or task (blank → undefined).
 const fileType = (v) => {
   const t = String(v ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-  return t.startsWith('top') ? 'top' : t.startsWith('t') ? 'task' : t.startsWith('m') ? 'milestone' : undefined;
+  return t.startsWith('top') ? 'top' : t.startsWith('t') ? 'task' : t.startsWith('m') ? 'milestone' : t.startsWith('s') ? 'summary' : undefined;
 };
 const withArticle = (w) => `${/^[aeiou]/i.test(w) ? 'an' : 'a'} ${w}`;
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const itemLabel = (m) => m.ref || `#${m.id}`;
+const itemLabel = (m) => m.ref || m.title || `#${m.id}`;
 const fullLabel = (m) => (m.ref ? `${m.ref} ${m.title}` : m.title);
 const cmpRef = (a, b) => (!a.ref) - (!b.ref) || a.ref.localeCompare(b.ref, undefined, { numeric: true });
 
@@ -231,7 +236,7 @@ function toCSV(items) {
   const lines = [COLUMNS.join(',')];
   for (const m of items) {
     lines.push([m.id, m.workspace_id, m.ref, m.title, m.type, m.description, m.stream_id, m.substream, m.owner, m.start, m.end,
-      m.status, m.parent, m.deps.join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url, m.key_results, m.metric_measures].map(csvEscape).join(','));
+      m.status, m.deps.join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url, m.key_results, m.metric_measures, m.summary_id].map(csvEscape).join(','));
   }
   return lines.join('\n') + '\n';
 }
@@ -251,7 +256,7 @@ const HEADER_ALIASES = {
   start: ['start', 'startdate'],
   end: ['end', 'enddate', 'date'],
   status: ['rag', 'status'],
-  parent: ['parent', 'rollsupto', 'rollup'],
+  parent: ['parent', 'rollsupto', 'rollup'], // older files only: read once, as dependencies
   deps: ['dependson', 'dependencies', 'deps'],
   baseline_start: ['baselinestart'],
   baseline_end: ['baselineend'],
@@ -259,6 +264,7 @@ const HEADER_ALIASES = {
   use_case_url: ['usecaseurl', 'usecase'],
   key_results: ['keyresults', 'keyresult', 'krs'],
   metric_measures: ['metricmeasures', 'metricmeasure', 'metrics', 'measures'],
+  summary_id: ['summaryid', 'undersummary', 'summarytask'],
   top_level: ['toplevel'], // earlier files flagged top level milestones in their own column
 };
 
@@ -277,7 +283,7 @@ function rowsToItems(rows) {
     // Files without a type column: a date range is a task, a single date a milestone.
     let type = fileType(get(r, 'type')) || (start < end ? 'task' : 'milestone');
     if (type === 'milestone' && readYes(get(r, 'top_level'))) type = 'top';
-    if (type !== 'task') start = end;
+    if (!isRanged(type)) start = end;
     return {
       type,
       id: get(r, 'id'),
@@ -299,6 +305,7 @@ function rowsToItems(rows) {
       use_case_url: get(r, 'use_case_url'),
       key_results: get(r, 'key_results'),
       metric_measures: get(r, 'metric_measures'),
+      summary_id: get(r, 'summary_id'),
     };
   });
 
@@ -322,9 +329,33 @@ function rowsToItems(rows) {
   const progOf = new Map(items.map(m => [m.id, m.workspace_id]));
   for (const m of items) {
     m.deps = [...new Set(m.deps)].filter(d => progOf.get(d) === m.workspace_id && d !== m.id);
-    if (progOf.get(m.parent) !== m.workspace_id || m.parent === m.id) m.parent = '';
   }
+  // "Rolls up to" (from older files) was a task pointing at the milestone it delivers: that's now a
+  // dependency of the milestone on it. One that would make a loop is dropped.
+  const itemsById = new Map(items.map(m => [m.id, m]));
+  for (const m of items) {
+    const p = m.parent && itemsById.get(m.parent);
+    delete m.parent;
+    if (!p || p === m || p.workspace_id !== m.workspace_id || p.deps.includes(m.id)) continue;
+    p.deps.push(m.id);
+    if (depsLoop(items.filter(x => x.workspace_id === m.workspace_id))) p.deps.pop();
+  }
+  // Under a summary only: one in the same workspace, and never (through others) under itself.
+  const byId = new Map(items.map(m => [m.id, m]));
+  for (const m of items) if (!isSummary(byId.get(m.summary_id)) || byId.get(m.summary_id).workspace_id !== m.workspace_id) m.summary_id = '';
+  for (const m of items) if (summaryLoop(m, byId)) m.summary_id = '';
+  rollUpSummaries(items);
   return items;
+}
+
+// Do the dependencies among these items go round in a loop?
+function depsLoop(items) {
+  const ids = new Set(items.map(m => m.id)), indeg = new Map(items.map(m => [m.id, 0])), succ = new Map(items.map(m => [m.id, []]));
+  for (const m of items) for (const d of m.deps) if (ids.has(d)) { succ.get(d).push(m.id); indeg.set(m.id, indeg.get(m.id) + 1); }
+  const queue = items.filter(m => !indeg.get(m.id)).map(m => m.id);
+  let n = 0;
+  while (queue.length) { n++; for (const s of succ.get(queue.shift())) { indeg.set(s, indeg.get(s) - 1); if (!indeg.get(s)) queue.push(s); } }
+  return n < items.length;
 }
 
 function nextId() {
@@ -451,6 +482,7 @@ const knockOn = new Set();     // since the last save: items moved by a dependen
 const directEdits = new Set(); // …and items changed directly, which aren't knock-on even if both
 function saveData(msg, via = 'Items table') {
   syncEditorToState();
+  rollUpSummaries(); // whatever changed, summaries are saved with their items' dates and RAG
   const headers = auditHeaders(msg, via);
   knockOn.clear();
   directEdits.clear();
@@ -766,7 +798,7 @@ const versionsNow = () => Object.fromEntries(FILE_NAMES.map(f => [f, synced[f]?.
 // What was changed both here and by someone else. Theirs is showing; "Use mine" puts this person's
 // change back (and saves it), which is then just another change for everyone else to receive.
 const FIELD_NAMES = {
-  status: 'RAG', start: 'Start', end: 'End', ref: 'Ref', deps: 'Depends on', parent: 'Rolls up to', substream: 'Sub-stream',
+  status: 'RAG', start: 'Start', end: 'End', ref: 'Ref', deps: 'Depends on', parent: 'Rolls up to', summary_id: 'Parent', substream: 'Sub-stream',
   baseline_start: 'Baseline start', baseline_end: 'Baseline end', gitlab_url: 'GitLab URL', use_case_url: 'Use case URL', key_results: 'Key results', metric_measures: 'Metric measures',
   exec_summary: 'Executive summary', next_steps: 'Next steps', get_to_green: 'Get to green plan', period_end: 'Period ending',
   week_ending: 'Week ending', lead: 'Area lead', author: 'Author', number: 'Program number', rows: 'RAG options',
@@ -1228,13 +1260,12 @@ const lateText = (m) => `Overdue by ${daysText(daysBetween(m.end, todayISO()))}`
 const lateStartText = (m) => `Should have started ${daysText(daysBetween(m.start, todayISO()))} ago`;
 
 // A milestone's progress: the share of its tasks' total duration that is complete. Counts the
-// tasks that roll up to it, directly or through other milestones. null when it has no tasks.
+// tasks it depends on, directly or through other milestones it depends on. null when it has no tasks.
 function milestoneProgress(m) {
-  const kids = new Map();
-  for (const x of state.items) if (x.parent) (kids.get(x.parent) || kids.set(x.parent, []).get(x.parent)).push(x);
+  // the tasks it depends on, and those of any milestones it depends on
   const seen = new Set([m.id]), tasks = [];
   const walk = (id) => {
-    for (const c of kids.get(id) || []) {
+    for (const c of (itemById(id)?.deps || []).map(itemById).filter(Boolean)) {
       if (seen.has(c.id)) continue;
       seen.add(c.id);
       if (isTask(c)) tasks.push(c); else walk(c.id);
@@ -1336,14 +1367,13 @@ async function setBaseline(on) {
 }
 
 /* ================= scheduling ================= */
-// Edges run predecessor → successor. Explicit dependencies are finish-to-start;
-// a task that rolls up to a milestone must finish on or before that milestone.
+// Edges run predecessor → successor: dependencies, finish-to-start. A milestone can fall on the day
+// what it depends on ends.
 
 function successorMap() {
   const succ = new Map(state.items.map(m => [m.id, []]));
   for (const m of state.items) {
     for (const d of m.deps) succ.get(d)?.push(m.id);
-    if (m.parent) succ.get(m.id)?.push(m.parent);
   }
   return succ;
 }
@@ -1371,8 +1401,7 @@ const hasCycle = () => topoOrder().length < state.items.length;
 // Float: how many days an item can slip before it moves a top level milestone downstream of it
 // (or, with none downstream, the plan's end). A backward pass over the chains, from the end: an
 // item's latest end is the tightest its successors allow — the latest start of what depends on it
-// (a day earlier between two tasks, as in enforceConstraints) or the latest end of the milestone
-// it rolls up to. A top level milestone is what float is measured against, so it passes its own
+// (a day earlier between two tasks, as in enforceConstraints). A top level milestone is what float is measured against, so it passes its own
 // date upstream rather than its successors'. Items with no float are the critical path — done items
 // included, so it reads from start to finish, though they can't slip. Worked out once per redraw.
 let critInfo = null; // { of: Map id → { float, target, drivers, isTarget }, critical: Set of ids, loop }
@@ -1397,10 +1426,8 @@ function criticalInfo() {
       for (const s of succ.get(id)) {
         const sm = byId.get(s), r = of.get(s);
         if (!sm?.end || !r) continue;
-        let allowed = Infinity;
-        if (m.parent === s) allowed = r.passLf; // must end on or before the milestone it rolls up to
-        if (sm.deps.includes(id)) allowed = Math.min(allowed, r.passLf - (taskDays(sm) - 1) - (isTask(m) && isTask(sm) ? 1 : 0)); // must finish before it starts
-        if (allowed === Infinity) continue;
+        if (!sm.deps.includes(id)) continue;
+        const allowed = r.passLf - (taskDays(sm) - 1) - (isTask(m) && isTask(sm) ? 1 : 0); // must finish before it starts
         if (lf === null || allowed < lf) { lf = allowed; target = r.passTarget; drivers = [s]; }
         else if (allowed === lf) drivers.push(s);
       }
@@ -1443,7 +1470,7 @@ function criticalNote() {
   const ci = criticalInfo();
   if (!state.items.length) return '';
   if (ci.loop) return 'Can’t be worked out while dependencies form a loop.';
-  if (!ci.critical.size) return `Nothing is on a critical path yet: link ${T.items} with dependencies or roll-ups.`;
+  if (!ci.critical.size) return `Nothing is on a critical path yet: link ${T.items} with dependencies.`;
   const on = [...ci.critical].filter(id => ci.of.get(id).float <= 0);
   const targets = [...new Set(on.map(id => ci.of.get(id).target))];
   const tops = targets.filter(Boolean), planEnd = targets.includes(null);
@@ -1459,8 +1486,9 @@ function shiftItem(m, n) {
   m.end = addDays(m.end, n);
 }
 
-// Move everything downstream of `ids` (via explicit dependencies) by `delta` days,
-// so gaps between linked items are preserved whether the change is earlier or later.
+// Move everything downstream of `ids` (via dependencies) by `delta` days, so gaps between linked
+// items are preserved whether the change is earlier or later. It stops at a milestone: a milestone
+// only moves when someone chooses to (see guardChange).
 function cascadeShift(ids, delta) {
   if (!delta) return;
   const byId = new Map(state.items.map(m => [m.id, m]));
@@ -1477,35 +1505,28 @@ function cascadeShift(ids, delta) {
     const s = queue.shift();
     if (seen.has(s)) continue;
     seen.add(s);
+    if (!isTask(byId.get(s))) continue;
     shiftItem(byId.get(s), delta);
     queue.push(...(depSucc.get(s) || []));
   }
 }
 
-// Push items later wherever a dependency is violated (topological order), and move a milestone
-// later to fit what rolls up to it when that was chosen for this change (see guardChange).
+// Push tasks later wherever a dependency is violated (topological order). A milestone is only
+// moved later to fit what it depends on when that was chosen for this change (see guardChange).
 // Task → task dependencies start the next day; anything involving a milestone can share the day.
-let rollupMove = new Set(); // ids of milestones that may move to fit their roll-ups, during one change
+let rollupMove = new Set(); // ids of milestones that may move to fit what they depend on, during one change
 function enforceConstraints() {
   const byId = new Map(state.items.map(m => [m.id, m]));
-  const children = new Map();
-  for (const m of state.items) {
-    if (!m.parent) continue;
-    if (!children.has(m.parent)) children.set(m.parent, []);
-    children.get(m.parent).push(m);
-  }
   for (const id of topoOrder()) {
     const m = byId.get(id);
     if (!m.start || !m.end) continue;
+    if (!isTask(m) && !rollupMove.has(m.id)) continue;
     let shift = 0;
     for (const d of m.deps) {
       const p = byId.get(d);
       if (!p.end) continue;
       const lag = isTask(p) && isTask(m) ? 1 : 0;
       shift = Math.max(shift, daysBetween(m.start, addDays(p.end, lag)));
-    }
-    if (rollupMove.has(m.id)) for (const c of children.get(m.id) || []) {
-      if (c.end) shift = Math.max(shift, daysBetween(m.end, c.end));
     }
     shiftItem(m, shift);
   }
@@ -1517,7 +1538,6 @@ function updateItem(m, changes) {
   const before = { ...m, deps: [...m.deps] };
   Object.assign(m, changes);
   m.deps = [...new Set(m.deps)].filter(d => d !== m.id);
-  if (m.parent === m.id) m.parent = '';
 
   const startChanged = m.start !== before.start, endChanged = m.end !== before.end;
   if (!m.start) m.start = m.end;
@@ -1533,18 +1553,53 @@ function updateItem(m, changes) {
     Object.assign(m, before);
     return { error: 'That link would create a circular dependency.' };
   }
+  if (m.summary_id && (m.summary_id === m.id || !isSummary(itemById(m.summary_id)) || summaryLoop(m))) {
+    Object.assign(m, before);
+    return { error: 'It can’t go under that summary (it would end up under itself).' };
+  }
+  if (before.type === 'summary' && !isSummary(m)) for (const x of state.items) if (x.summary_id === m.id) x.summary_id = m.summary_id || '';
   const snapshot = new Map(state.items.map(x => [x.id, x.start + x.end]));
-  cascadeShift([m.id], before.end && m.end ? daysBetween(before.end, m.end) : 0);
+  // A summary's dates are its items': moving it moves them all (its length follows them).
+  const under = isSummary(m) && before.type === 'summary' ? descendantsOf(m.id).filter(x => !isSummary(x)) : [];
+  holdNote = null;
+  if (under.length && (startChanged || endChanged) && before.start && before.end) {
+    let delta = startChanged ? daysBetween(before.start, m.start) : daysBetween(before.end, m.end);
+    // Earlier only goes as far as its tasks' own dependencies (outside it) allow.
+    if (delta < 0) {
+      const inside = new Set(under.map(x => x.id));
+      let limit = -Infinity, why = null;
+      for (const x of under) if (isTask(x)) for (const d of x.deps) {
+        const p = !inside.has(d) && itemById(d);
+        if (!p?.end || !x.start) continue;
+        const room = daysBetween(x.start, addDays(p.end, isTask(p) ? 1 : 0)); // ≤ 0: how far earlier x can go
+        if (room > limit) { limit = room; why = [x, p]; }
+      }
+      const held = why && `${fullLabel(why[0])} depends on ${fullLabel(why[1])}, which ends ${fmtNice(why[1].end)}`;
+      if (delta < limit && limit >= 0) {
+        Object.assign(m, before);
+        return { error: `${fullLabel(m)} can’t move earlier: ${held}.` };
+      }
+      if (delta < limit) {
+        holdNote = { id: m.id, text: `${itemLabel(m)} could only move ${daysText(-limit)} earlier: ${held}` };
+        delta = limit;
+      }
+    }
+    for (const x of under) shiftItem(x, delta);
+    cascadeShift(under.map(x => x.id), delta);
+  } else cascadeShift([m.id], before.end && m.end ? daysBetween(before.end, m.end) : 0);
   enforceConstraints();
+  rollUpSummaries();
   const moved = state.items.filter(x => snapshot.get(x.id) !== x.start + x.end).map(x => x.id);
   directEdits.add(m.id);
   for (const id of moved) if (id !== m.id) knockOn.add(id);
   return { moved };
 }
 
+let holdNote = null; // { id, text }: why the last summary moved less far than asked (see updateItem)
 function movedMessage(m, moved) {
   const parts = [];
-  if (moved.includes(m.id)) parts.push(`${itemLabel(m)} moved to ${fmtShort(m.start)} to respect its dependencies`);
+  if (holdNote?.id === m.id) parts.push(holdNote.text);
+  else if (moved.includes(m.id)) parts.push(`${itemLabel(m)} moved to ${fmtShort(m.start)} to respect its dependencies`);
   const others = moved.filter(id => id !== m.id).length;
   if (others) parts.push(`${others} downstream ${others > 1 ? T.items : T.item} rescheduled`);
   return parts.join(' · ');
@@ -1594,28 +1649,33 @@ function checkpoint() {
   };
 }
 
-/* ---- roll-up clashes ---- */
-// Something that ends after the milestone it rolls up to is a clash. When a change makes one (or
-// makes one worse), the person chooses for each milestone: move it later to fit, or keep its date
-// and flag the clash, which then shows on the chart and in the Items grid until it's resolved.
+/* ---- milestone clashes ---- */
+// A milestone that falls before something it depends on has finished is a clash. When a change
+// makes one (or makes one worse), the person chooses for each milestone: move it later to fit, or
+// keep its date and flag the clash, which then shows on the chart and in the Items grid until it's
+// resolved.
 
-// Each clash: { c, p, gap } — c ends `gap` days after p, the milestone it rolls up to.
+// Each clash: { c, p, gap } — c ends `gap` days after p, a milestone that depends on it.
 function rollupClashes() {
   const byId = new Map(state.items.map(m => [m.id, m]));
   const out = [];
-  for (const c of state.items) {
-    const p = c.parent && byId.get(c.parent);
-    if (p?.end && c.end && c.end > p.end) out.push({ c, p, gap: daysBetween(p.end, c.end) });
+  for (const p of state.items) {
+    if (isTask(p) || !p.end) continue;
+    for (const d of p.deps) {
+      const c = byId.get(d);
+      if (c?.end && c.end > p.end) out.push({ c, p, gap: daysBetween(p.end, c.end) });
+    }
   }
   return out;
 }
-const clashGaps = () => new Map(rollupClashes().map(x => [x.c.id, x.gap]));
+const clashKey = (x) => `${x.c.id}>${x.p.id}`;
+const clashGaps = () => new Map(rollupClashes().map(x => [clashKey(x), x.gap]));
 // Clashes that are new, or wider than they were, since `gaps` (from clashGaps()).
-const freshClashes = (gaps) => rollupClashes().filter(x => x.gap > (gaps.get(x.c.id) || 0));
+const freshClashes = (gaps) => rollupClashes().filter(x => x.gap > (gaps.get(clashKey(x)) || 0));
 const clashOf = (m) => rollupClashes().find(x => x.c === m);
 const clashesInto = (m) => rollupClashes().filter(x => x.p === m);
 
-// Every change on the items goes through here: roll-up clashes it causes are asked about (move the
+// Every change on the items goes through here: milestone clashes it causes are asked about (move the
 // milestone or flag it), then top level milestones it touches are confirmed (guardTopLevel).
 // Resolves to the change's result, or null if it was cancelled at either step.
 async function guardChange(apply) {
@@ -1633,8 +1693,8 @@ async function guardChange(apply) {
 }
 
 // What the change would ask about, given the choices made so far (Map id → 'move' | 'flag'): one
-// row per milestone it leaves finishing before what rolls up to it. Moving a milestone can push
-// others (and what rolls up to them) along, so this repeats until nothing new comes up. Nothing
+// row per milestone it leaves falling before what it depends on. Moving a milestone can push
+// others (and what depends on them) along, so this repeats until nothing new comes up. Nothing
 // is kept. Returns { rows: [{ p, end, latest, kids, choice }], decided }, or { error }.
 function rollupPlan(apply, gaps, choices) {
   const decided = new Map(), rows = [];
@@ -1662,7 +1722,7 @@ function rollupPlan(apply, gaps, choices) {
   }
 }
 
-// The roll-up question: a row per milestone, each to move or flag. Changing one re-works the list
+// The milestone clash question: a row per milestone, each to move or flag. Changing one re-works the list
 // (moving a milestone can reach others). Resolves to Map(id → 'move' | 'flag'), or null.
 function askRollup(plan) {
   const dlg = document.getElementById('ru-dialog');
@@ -1673,7 +1733,7 @@ function askRollup(plan) {
     current = plan(choices);
     const rows = current.rows, n = rows.length;
     document.getElementById('ru-heading').textContent = n > 1
-      ? `${n} ${T.milestones} now finish before what rolls up to them` : `${fullLabel(rows[0].p)} now finishes before what rolls up to it`;
+      ? `${n} ${T.milestones} now fall before what they depend on` : `${fullLabel(rows[0].p)} now falls before what it depends on`;
     document.getElementById('ru-list').innerHTML = rows.map(g => {
       const kids = g.kids.map(k => `<span>${escAttr(isTask(k.c) ? T.Task : T.Milestone)}</span><span>${escAttr(fullLabel(k.c))} ends ${fmtNice(k.end)}, ${daysText(k.gap)} after it</span>`).join('');
       return `<li><div class="cf-what">${escAttr(fullLabel(g.p))} <small>· ${fmtNice(g.end)}${isTopLevel(g.p) ? ' · top level' : ''}</small></div>
@@ -1714,6 +1774,44 @@ function askRollup(plan) {
   });
 }
 
+// Asks for a line of text in the app's own dialog (the browser's prompt() is blocked in some
+// browsers). The message's first paragraph is the heading. Resolves to the text, or null.
+function askText(message, { label = '', value = '', ok = 'OK' } = {}) {
+  const dlg = document.getElementById('ask-dialog');
+  if (dlg.open) return Promise.resolve(null);
+  const [head, ...rest] = message.split('\n\n');
+  document.getElementById('ask-heading').textContent = head;
+  document.getElementById('ask-intro').innerHTML = rest.map(t => `<p>${escAttr(t)}</p>`).join('');
+  document.getElementById('ask-label').textContent = label;
+  document.getElementById('ask-ok').textContent = ok;
+  const input = document.getElementById('ask-input');
+  input.value = value;
+  dlg.returnValue = '';
+  dlg.showModal();
+  input.focus();
+  input.select();
+  return new Promise(resolve => {
+    const form = dlg.querySelector('form');
+    const done = (yes) => {
+      form.removeEventListener('submit', onSubmit);
+      input.removeEventListener('keydown', onKey);
+      dlg.removeEventListener('cancel', onCancel);
+      dlg.removeEventListener('close', onClose);
+      if (dlg.open) dlg.close();
+      resolve(yes ? input.value : null);
+    };
+    const onSubmit = (e) => done(e.submitter?.value === 'ok');
+    // Enter in the box is OK (left to the form, it would press the first button: the ✕)
+    const onKey = (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); done(true); } };
+    const onCancel = () => done(false);
+    const onClose = () => done(dlg.returnValue === 'ok');
+    form.addEventListener('submit', onSubmit);
+    input.addEventListener('keydown', onKey);
+    dlg.addEventListener('cancel', onCancel);
+    dlg.addEventListener('close', onClose);
+  });
+}
+
 function confirmTopLevel(hits) {
   const dlg = document.getElementById('tl-dialog');
   if (dlg.open) return Promise.resolve(false); // one at a time
@@ -1748,12 +1846,63 @@ function confirmTopLevel(hits) {
 }
 
 function removeItem(id) {
+  const gone = itemById(id);
   state.items = state.items.filter(m => m.id !== id);
   for (const m of state.items) {
     m.deps = m.deps.filter(d => d !== id);
-    if (m.parent === id) m.parent = '';
+    if (m.summary_id === id) m.summary_id = gone?.summary_id || ''; // its items move up a level
   }
+  rollUpSummaries();
 }
+
+/* ---- summaries ---- */
+function summaryTipText(m) {
+  const under = descendantsOf(m.id);
+  if (!under.length) return 'Summary: nothing is under it yet';
+  const ms = under.filter(x => !isTask(x)).length, tasks = under.filter(x => isTask(x) && !isSummary(x)).length, sums = under.length - ms - tasks;
+  return `Summary of ${[tasks && count(tasks, T.task, T.tasks), ms && count(ms, T.milestone, T.milestones), sums && count(sums, 'summary', 'summaries')].filter(Boolean).join(', ')}`;
+}
+// The summaries m could go under: any in the workspace but m itself and those already under it.
+function summaryOptions(m, current) {
+  const below = new Set(m ? descendantsOf(m.id).map(x => x.id) : []);
+  const list = state.items.filter(x => isSummary(x) && x !== m && !below.has(x.id)).sort(cmpRef);
+  return `<option value="">— none —</option>` + list.map(x => `<option value="${x.id}" ${x.id === current ? 'selected' : ''}>${escAttr(fullLabel(x))}</option>`).join('');
+}
+// A summary's items: those indented directly under it, and everything under those.
+function summaryKids(items = state.items) {
+  const kids = new Map();
+  for (const m of items) if (m.summary_id) (kids.get(m.summary_id) || kids.set(m.summary_id, []).get(m.summary_id)).push(m);
+  return kids;
+}
+function descendantsOf(id, kids = summaryKids()) {
+  const out = [], seen = new Set([id]);
+  const walk = (pid) => { for (const k of kids.get(pid) || []) if (!seen.has(k.id)) { seen.add(k.id); out.push(k); walk(k.id); } };
+  walk(id);
+  return out;
+}
+// True when following m's summaries leads back to m.
+function summaryLoop(m, byId = new Map(state.items.map(x => [x.id, x]))) {
+  const seen = new Set([m.id]);
+  for (let p = byId.get(m.summary_id); p; p = byId.get(p.summary_id)) { if (seen.has(p.id)) return true; seen.add(p.id); }
+  return false;
+}
+// Each summary runs from the earliest start to the latest end of the items under it and takes
+// their worst RAG, innermost first. A summary with nothing under it keeps its own dates.
+function rollUpSummaries(items = state.items) {
+  const kids = summaryKids(items), done = new Set();
+  const roll = (m) => {
+    if (done.has(m.id)) return;
+    done.add(m.id);
+    const under = (kids.get(m.id) || []).filter(k => k.start && k.end);
+    for (const k of under) if (isSummary(k)) roll(k);
+    if (!isSummary(m) || !under.length) return;
+    m.start = under.reduce((a, k) => (k.start < a ? k.start : a), under[0].start);
+    m.end = under.reduce((a, k) => (k.end > a ? k.end : a), under[0].end);
+    m.status = worstStatus(under);
+  };
+  for (const m of items) if (isSummary(m)) roll(m);
+}
+const hasKids = (m) => state.items.some(x => x.summary_id === m.id);
 
 /* ================= gantt rendering ================= */
 
@@ -1950,12 +2099,28 @@ function titleText(attrs, m, refFill, tagFill) {
 }
 
 // Outside labels get an outline in the background colour so they stay readable over gridlines and arrows.
-const halo = () => ({ 'paint-order': 'stroke', stroke: G.bg, 'stroke-width': 3, 'stroke-linejoin': 'round' });
+// The outline is a separate copy drawn behind the label, never a stroke on the label itself: stroked text
+// is painted as plain outlines, losing the font's hinting and ClearType, which looks soft on a Windows
+// screen at normal (non-Retina) resolution. The label on top stays ordinary, crisply rendered text.
+function haloed(t) {
+  const back = t.cloneNode(true);
+  back.querySelectorAll('[fill]').forEach(el => el.removeAttribute('fill'));
+  for (const [k, v] of Object.entries({ fill: G.bg, stroke: G.bg, 'stroke-width': 3, 'stroke-linejoin': 'round', 'aria-hidden': 'true', 'pointer-events': 'none', class: 'halo-back' })) back.setAttribute(k, v);
+  const g = svgEl('g', { class: 'halo-wrap' });
+  g.append(back, t);
+  return g;
+}
 
-function layoutStreams(items, xOf, rm, minX, maxX) {
+function layoutStreams(items, xOf, rm, minX, maxX, foldedIn = new Map()) {
   // Group by stream → sub-stream (first-appearance order), then pack each sub-stream into rows.
   const streams = [], streamMap = new Map();
   streams.maxRight = 0; // rightmost label edge, so the chart can widen to show it whole
+  // a folded stream showing nothing still has its row, so it can be unfolded
+  for (const id of foldedIn.keys()) if (!items.some(m => m.stream_id === id)) {
+    const stream = { id, name: streamName(id), subs: [{ name: '', items: [] }], subMap: new Map() };
+    streamMap.set(id, stream);
+    streams.push(stream);
+  }
   for (const m of items) {
     let stream = streamMap.get(m.stream_id);
     if (!stream) {
@@ -1978,24 +2143,23 @@ function layoutStreams(items, xOf, rm, minX, maxX) {
   const nameW = (subCol ? streamColWidth() : labelWidth()) - 40, subW = subColWidth() - 24;
   for (const stream of streams) {
     stream.lines = wrapText(stream.name, nameW, 14, 700);
-    const nameH = stream.lines.length * STREAM_LINE_H + 14;
-    if (folded.has(stream.id)) {
-      foldStream(stream, xOf, rm, minX, maxX, nameH, streams);
-      continue;
-    }
+    const nameH = stream.lines.length * STREAM_LINE_H + 14 + (folded.has(stream.id) ? 13 : 0); // a folded stream also shows its lead
+    stream.collapsed = folded.has(stream.id);
+    stream.count = foldedIn.get(stream.id) ?? 0;
     for (const sub of stream.subs) {
-      // Milestones take the top rows of their sub-stream and the tasks that roll up to them sit
-      // below, so each band is packed on its own.
-      sub.items.sort((a, b) => a._task - b._task || (oneEach ? ganttItemOrder(a, b) : a._s - b._s || a._e - b._e));
+      // Milestones take the top rows of their sub-stream, then tasks, then each summary with what's
+      // under it. Each band is packed on its own, so nothing shares a row with another summary's items.
+      const blocks = outlineOrder(sub.items, oneEach);
+      sub.items = blocks.map(b => b.m);
       const rowEnds = [];
-      let bandStart = 0, band = false;
-      for (const m of sub.items) {
-        if (m._task !== band) { band = m._task; bandStart = rowEnds.length; }
+      let bandStart = 0, band = null;
+      for (const { m, block } of blocks) {
+        if (block !== band) { band = block; bandStart = rowEnds.length; }
         const x1 = xOf(m._s), x2 = xOf(m._e);
         m._meta = rm.detail ? metaText(m) : '';
         const metaW = m._meta ? textW(m._meta, 10.5) : 0;
         let left, right;
-        const inBar = m._task && fitLabel(m, Infinity, 12);
+        const inBar = m._task && !isSummary(m) && fitLabel(m, Infinity, 12); // a summary's bar is too thin for its title
         if (inBar && inBar.w + 16 <= x2 - x1) {
           // whole title fits inside the bar
           m._side = 'inside';
@@ -2006,10 +2170,10 @@ function layoutStreams(items, xOf, rm, minX, maxX) {
           // label beside the item: to the right, or to the left if it would run off the chart
           const out = fitLabel(m, Infinity, 12.5);
           const labelW = Math.max(out.w, metaW);
-          const itemL = m._task ? x1 : x1 - rm.shapeS - 3;
+          const itemL = m._task ? x1 - (m._kids ? SUM_CARET_W : 0) : x1 - rm.shapeS - 3;
           const itemR = m._task ? x2 : x1 + rm.shapeS + 3;
           const rightX = m._task ? x2 + 8 : x1 + rm.shapeS + 7;
-          const leftX = m._task ? x1 - 8 : x1 - rm.shapeS - 7;
+          const leftX = m._task ? x1 - 8 - (m._kids ? SUM_CARET_W : 0) : x1 - rm.shapeS - 7;
           m._title = out.title;
           if (rightX + labelW <= maxX - 4 || leftX - labelW < minX) {
             m._side = 'right'; m._lx = rightX; left = itemL; right = rightX + labelW;
@@ -2033,127 +2197,79 @@ function layoutStreams(items, xOf, rm, minX, maxX) {
   return streams;
 }
 
-// A folded stream: a summary of the whole stream that reads on its own (as a screenshot in a
-// slide) and stays short however big the stream is. On top, its key milestones (top level ones, or
-// every milestone if it has none) in at most three lanes, labelled with their dates and cut short
-// rather than taking more rows. Below, at the "sub-streams" level, a bar per sub-stream labelled
-// with its name and dates (tasks with no sub-stream: a bar per run of overlapping tasks); at the
-// "milestones" level, one unlabelled strip of the stream's activity. Bars take the worst status of
-// their tasks; the other milestones are small diamonds on them.
-const FOLD_LANES = 3;
-const foldLevel = () => (loadAppPrefs().foldLevel === 'milestones' ? 'milestones' : 'subs');
-function foldStream(stream, xOf, rm, minX, maxX, nameH, streams) {
-  const all = stream.subs.flatMap(sub => sub.items);
-  const ms = all.filter(m => !m._task);
-  const key = new Set((ms.some(isTopLevel) ? ms.filter(isTopLevel) : ms).map(m => m.id));
-  for (const m of all) { m._row = 0; m._summary = true; m._key = key.has(m.id); m._meta = ''; }
-  stream.collapsed = true;
-  stream.count = all.length;
-  const S = rm.shapeS, rowH = Math.max(20, Math.min(rm.h, 24));
-  const grow = (right) => { streams.maxRight = Math.max(streams.maxRight, right); };
-
-  // key milestones: each goes in the lane where its whole label has room, or else the lane that
-  // frees up first; a label then runs only as far as the next diamond in its lane
-  const keyed = all.filter(m => m._key).sort((a, b) => a._s - b._s);
-  const lanes = [];
-  for (const m of keyed) {
-    m._tag = [m._tag, fmtShort(m.end)].filter(Boolean).join(' · ');
-    const x = xOf(m._s), w = fitLabel(m, Infinity, 12.5).w;
-    let lane = lanes.findIndex(l => l.end < x - S - 6);
-    if (lane < 0 && lanes.length < FOLD_LANES) lane = lanes.length;
-    if (lane < 0) lane = lanes.reduce((best, l, i) => (l.end < lanes[best].end ? i : best), 0);
-    (lanes[lane] ||= { end: 0, items: [] }).items.push(m);
-    lanes[lane].end = x + S + 7 + w;
-    m._row = lane;
-  }
-  for (const lane of lanes) {
-    let prevEnd = -Infinity;
-    lane.items.forEach((m, i) => {
-      const x = xOf(m._s), next = lane.items[i + 1], full = fitLabel(m, Infinity, 12.5);
-      m._side = 'right'; m._lx = x + S + 7;
-      let room = next ? xOf(next._s) - S - 10 - m._lx : Infinity;
-      // the last label in a lane that would run off the chart goes before its diamond, if it fits there
-      if (!next && m._lx + full.w > maxX - 4 && x - S - 7 - full.w > prevEnd + 10) { m._side = 'left'; m._lx = x - S - 7; }
-      const out = fitLabel(m, room, 12.5);
-      // too tight even for a short title: just the ref and date, or just the ref
-      m._title = out.w > room ? '' : out.title;
-      if (!m._title && m.ref && fitLabel({ ...m, title: '' }, Infinity, 12.5).w > room) m._tag = '';
-      const w = m._title ? out.w : fitLabel({ ...m, title: '' }, Infinity, 12.5).w;
-      prevEnd = m._side === 'left' ? x + S : m._lx + w;
-      grow(prevEnd);
-    });
-  }
-  const top = lanes.length;
-
-  // the activity below the milestones
-  const rowSpans = [];
-  const place = (left, right) => {
-    let r = 0;
-    while (rowSpans[r]?.some(([a, b]) => left - 10 < b && right + 10 > a)) r++;
-    (rowSpans[r] ||= []).push([left, right]);
-    grow(right);
-    return r;
+/* ---- the outline on the plan ---- */
+// What the plan shows of the items: a collapsed summary hides everything under it (it shows their
+// milestones as small diamonds on its bar), and a folded stream shows only its outline's top: the
+// summaries not under another one, and its top level milestones. Nothing is worked out beyond that.
+// Returns the items to draw, and for each folded stream how many items it holds.
+const SUM_CARET_W = 16;
+function outlineShown(list) {
+  const byId = new Map(state.items.map(m => [m.id, m]));
+  const closed = collapsedSummaries(), foldedStreams = collapsedStreams();
+  const kids = summaryKids();
+  const folded = new Map();
+  const hiddenBy = (m) => { // the outermost collapsed summary m is hidden under, if any
+    let by = '';
+    for (let p = byId.get(m.summary_id), seen = new Set([m.id]); p && !seen.has(p.id); p = byId.get(p.summary_id)) {
+      seen.add(p.id);
+      if (closed.has(p.id)) by = p.id;
+    }
+    return by;
   };
-  const minor = all.filter(m => !m._task && !m._key);
-  stream.runs = [];
-  if (foldLevel() === 'milestones') {
-    for (const run of taskRuns(all.filter(m => m._task))) stream.runs.push({ ...run, label: '', thin: true, row: 0 });
-    for (const m of minor) m._row = 0;
-    if (stream.runs.length || minor.length) rowSpans[0] = [];
-  } else {
-    for (const sub of stream.subs) {
-      const tasks = sub.items.filter(m => m._task);
-      if (!tasks.length) continue;
-      const runs = sub.name
-        ? [{ s: new Date(Math.min(...tasks.map(m => m._s))), e: new Date(Math.max(...tasks.map(m => m._e))), items: tasks, status: worstStatus(tasks) }]
-        : taskRuns(tasks);
-      for (const run of runs) {
-        const first = run.items.reduce((x, m) => (m.start < x ? m.start : x), run.items[0].start);
-        const last = run.items.reduce((x, m) => (m.end > x ? m.end : x), run.items[0].end);
-        const name = sub.name || (run.items.length === 1 ? run.items[0].title : `${run.items.length} ${T.tasks}`);
-        run.sub = sub.name;
-        run.label = `${name} · ${fmtShort(first)} – ${fmtShort(last)}`;
-        stream.runs.push(run);
-      }
-    }
-    stream.runs.sort((a, b) => a.s - b.s);
-    for (const run of stream.runs) {
-      const x1 = xOf(run.s), x2 = xOf(run.e), w = textW(run.label, 11.5, 600);
-      // its sub-stream's minor milestones sit on the bar's row: a label beside it clears them
-      const dots = run.sub ? minor.filter(m => m.substream === run.sub).map(m => xOf(m._s)) : [];
-      let r0 = x2, l0 = x1;
-      for (const x of [...dots].sort((a, b) => a - b)) if (x >= x1 && x - 7 < r0 + 8 + w + 10) r0 = Math.max(r0, x + 7);
-      for (const x of [...dots].sort((a, b) => b - a)) if (x <= x2 && x + 7 > l0 - 8 - w - 10) l0 = Math.min(l0, x - 7);
-      let left = l0, right = r0;
-      if (w + 16 <= x2 - x1 && !dots.some(x => x > x1 && x < x1 + w + 16)) run.side = 'inside';
-      else if (r0 + 8 + w <= maxX - 4 || l0 - 8 - w < minX) { run.side = 'right'; run.lx = r0 + 8; right = r0 + 8 + w; }
-      else { run.side = 'left'; run.lx = l0 - 8; left = l0 - 8 - w; }
-      run.row = place(left, right);
-    }
-    for (const m of minor) {
-      const run = stream.runs.find(r => r.sub && r.sub === m.substream), x = xOf(m._s);
-      if (run) { m._row = run.row; (rowSpans[run.row] ||= []).push([x - 7, x + 7]); } else m._row = place(x - 7, x + 7);
-    }
+  const shown = [], marks = new Map();
+  for (const m of list) {
+    const inFold = foldedStreams.has(m.stream_id);
+    if (inFold) folded.set(m.stream_id, (folded.get(m.stream_id) || 0) + 1);
+    m._kids = isSummary(m) ? descendantsOf(m.id, kids).filter(x => !isSummary(x)).length : 0;
+    m._closed = !!m._kids && (closed.has(m.id) || inFold);
+    const outlineTop = !m.summary_id || !byId.has(m.summary_id);
+    const by = inFold ? (outlineTop ? '' : topOf(m, byId)) : hiddenBy(m);
+    if (inFold && !(outlineTop && (isSummary(m) || isTopLevel(m)))) { if (by && !m._task) (marks.get(by) || marks.set(by, []).get(by)).push(m); continue; }
+    if (by) { if (!m._task) (marks.get(by) || marks.set(by, []).get(by)).push(m); continue; }
+    shown.push(m);
   }
-  for (const run of stream.runs) run.row += top;
-  for (const m of minor) m._row += top;
-  const rows = Math.max(1, top + rowSpans.length);
-  stream.subs = [{ name: '', lines: [], items: all, rows, rowH, collapsed: true, h: Math.max(44, rows * rowH + rm.pad * 2, nameH + 13) }];
-  stream.h = stream.subs[0].h;
+  for (const m of shown) {
+    m._marks = m._closed ? marks.get(m.id) || [] : [];
+    if (m._closed) m._tag = [m._tag, count(m._kids, T.item, T.items)].filter(Boolean).join(' · ');
+  }
+  for (const id of foldedStreams) if (!folded.has(id) && list.some(m => m.stream_id === id)) folded.set(id, 0);
+  return { shown, folded };
+}
+// The summary at the top of m's outline (m's own, if it has none above it).
+function topOf(m, byId) {
+  let top = '';
+  for (let p = byId.get(m.summary_id), seen = new Set([m.id]); p && !seen.has(p.id); p = byId.get(p.summary_id)) { seen.add(p.id); top = p.id; }
+  return top;
+}
+// A sub-stream's items in outline order: milestones, then tasks, then each summary followed by what's
+// under it (in the same order, a level down). `block` says which band an item is packed into.
+function outlineOrder(list, oneEach) {
+  const inSub = new Set(list.map(m => m.id));
+  const kids = new Map(), top = [];
+  for (const m of list) {
+    if (m.summary_id && inSub.has(m.summary_id) && m.summary_id !== m.id) (kids.get(m.summary_id) || kids.set(m.summary_id, []).get(m.summary_id)).push(m);
+    else top.push(m);
+  }
+  const cmp = oneEach ? ganttItemOrder : (a, b) => a._s - b._s || a._e - b._e;
+  const out = [], seen = new Set();
+  const level = (items, key) => {
+    items = items.filter(m => !seen.has(m.id));
+    items.forEach(m => seen.add(m.id));
+    const ms = items.filter(m => !m._task).sort(cmp);
+    const rest = items.filter(m => m._task).sort(cmp);
+    for (const m of ms) out.push({ m, block: `${key}m` });
+    if (oneEach) { // one per row: summaries keep their place in the order, with their items below
+      for (const m of rest) { out.push({ m, block: `${key}t` }); if (isSummary(m)) level(kids.get(m.id) || [], `${key}${m.id}/`); }
+      return;
+    }
+    for (const m of rest.filter(m => !isSummary(m))) out.push({ m, block: `${key}t` });
+    for (const m of rest.filter(isSummary)) { out.push({ m, block: `${key}s${m.id}` }); level(kids.get(m.id) || [], `${key}${m.id}/`); }
+  };
+  level(top, '');
+  level(list, ''); // anything left (a loop) goes at the end
+  return out;
 }
 
-// Tasks merged into runs of overlapping dates, for a folded stream's summary bars. Each run takes
-// the worst status among its tasks: off track first, then anything still open, then done.
-function taskRuns(tasks) {
-  const runs = [];
-  for (const m of [...tasks].sort((a, b) => a._s - b._s)) {
-    const last = runs.at(-1);
-    if (last && m._s <= last.e) { last.items.push(m); if (m._e > last.e) last.e = m._e; }
-    else runs.push({ s: m._s, e: m._e, items: [m] });
-  }
-  for (const run of runs) run.status = worstStatus(run.items);
-  return runs;
-}
 // The worst status among items: off track first, then anything still open, then done.
 function worstStatus(items) {
   const rank = (st) => OFF_TRACK.includes(st) ? 3 + OFF_TRACK.indexOf(st) : isDoneStatus(st) ? 0 : 1;
@@ -2230,7 +2346,7 @@ function renderGantt() {
     })
     .filter(m => m._s && m._e && ganttMatches(m));
   const inRange = (m) => m._e >= state.rangeStart && m._s <= state.rangeEnd;
-  const items = dated.filter(inRange);
+  const { shown: items, folded: foldedIn } = outlineShown(dated.filter(inRange));
   renderGanttFilters();
   refreshLastChange();
   renderOutsideNote(dated.filter(m => !inRange(m)));
@@ -2241,7 +2357,7 @@ function renderGantt() {
   const xOf = (d) => Math.min(LABEL_W + chartW, Math.max(LABEL_W, rawX(d)));
 
   const headerH = (state.showQuarters ? QUARTER_H : 0) + (state.showMonths ? MONTH_H : 0);
-  const streams = layoutStreams(items, xOf, rm, LABEL_W, LABEL_W + chartW + PAD_RIGHT);
+  const streams = layoutStreams(items, xOf, rm, LABEL_W, LABEL_W + chartW + PAD_RIGHT, foldedIn);
   // names are never cut short: a label near the end widens the chart rather than running off it
   const width = Math.ceil(Math.max(LABEL_W + chartW + PAD_RIGHT, streams.maxRight + 8));
   const bodyH = streams.reduce((a, l) => a + l.h, 0) || 120;
@@ -2434,47 +2550,27 @@ function renderGantt() {
   for (const stream of streams) {
     for (const sub of stream.subs) {
       for (const m of sub.items) {
-        m._cy = sub.collapsed ? sub._y + rm.pad + m._row * sub.rowH + sub.rowH / 2 : sub._y + rm.pad + m._row * rm.h + rm.h / 2 - rm.offset;
+        m._cy = sub._y + rm.pad + m._row * rm.h + rm.h / 2 - rm.offset;
         m._sub = sub;
-        m._collapsed = !!sub.collapsed && !m._key; // a folded stream's key milestones are drawn in full
         pos.set(m.id, { id: m.id, x1: xOf(m._s), x2: xOf(m._e), cy: m._cy, task: m._task });
       }
     }
   }
 
-  // flagged roll-up clashes: their link is drawn red and the milestone gets a flag
+  // flagged milestone clashes: their link is drawn red and the milestone gets a flag
   const clashList = rollupClashes();
-  const clashed = new Set(clashList.map(x => x.c.id)), clashedInto = new Set(clashList.map(x => x.p.id));
+  const clashed = new Set(clashList.map(clashKey)), clashedInto = new Set(clashList.map(x => x.p.id));
 
-  // ---- dependency + roll-up connectors (under the items) ----
+  // ---- dependency connectors (under the items) ----
   // The critical path's own links are drawn whenever it's picked out, even with the lines hidden.
   const crit = state.showCritical ? criticalInfo().critical : null;
   const critLink = (a, b) => !!crit && isCriticalLink(a, b);
   if (state.linkMode !== 'none' || crit) {
-    const shown = (id) => pos.has(id) && !items.find(x => x.id === id)._summary; // folded streams draw no links
+    const shown = (id) => pos.has(id);
     const all = state.linkMode !== 'none';
     for (const m of items) {
-      if (m._summary) continue;
       const b = pos.get(m.id);
-      for (const d of m.deps) if (shown(d) && ((all && state.showDeps) || critLink(d, m.id))) drawLink(svg, pos.get(d), b, false, rm, false, critLink(d, m.id));
-      if (m.parent && shown(m.parent) && ((all && state.showRollups) || critLink(m.id, m.parent))) drawLink(svg, b, pos.get(m.parent), true, rm, clashed.has(m.id), critLink(m.id, m.parent));
-    }
-  }
-
-  // ---- a folded stream's activity: a labelled bar per sub-stream (or run of tasks) ----
-  for (const stream of streams) {
-    if (!stream.runs?.length) continue;
-    const sub = stream.subs[0];
-    for (const run of stream.runs) {
-      const cy = sub._y + rm.pad + run.row * sub.rowH + sub.rowH / 2, bh = run.thin ? 8 : Math.min(rm.barH, sub.rowH - 6);
-      const x1 = xOf(run.s), x2 = xOf(run.e), c = pal(run.status);
-      const g = svgEl('g', { class: 'gantt-run' });
-      g.appendChild(svgEl('rect', { x: x1, y: cy - bh / 2, width: Math.max(2, x2 - x1), height: bh, rx: Math.min(5, bh / 3), fill: `url(#${gradId(run.status)})`, stroke: c.dark, 'stroke-width': 1.2, filter: 'url(#ms-shadow)' }));
-      if (!run.label) { /* the activity strip carries no text */ }
-      else if (run.side === 'inside') g.appendChild(svgEl('text', { x: x1 + 8, y: cy + 4, 'font-size': 11.5, 'font-weight': 600, fill: c.text }, run.label));
-      else g.appendChild(svgEl('text', { x: run.lx, y: cy + 4, 'text-anchor': run.side === 'left' ? 'end' : 'start', 'font-size': 11.5, 'font-weight': 600, fill: G.text, ...halo() }, run.label));
-      g.appendChild(svgEl('title', {}, (run.label ? `${run.label}\n` : '') + run.items.map(m => `${m.ref ? m.ref + ' ' : ''}${m.title} (${m.status})`).join('\n')));
-      svg.appendChild(g);
+      for (const d of m.deps) if (shown(d) && ((all && state.showDeps) || critLink(d, m.id) || clashed.has(`${d}>${m.id}`))) drawLink(svg, pos.get(d), b, false, rm, clashed.has(`${d}>${m.id}`), critLink(d, m.id));
     }
   }
 
@@ -2487,13 +2583,6 @@ function renderGantt() {
     const onPath = !!crit && crit.has(m.id);
     if (crit && !onPath) g.setAttribute('opacity', 0.4);
     else if (onPath) g.classList.add('crit');
-
-    if (m._collapsed) {
-      // a folded stream: its tasks are in the run bars; a minor milestone is a small unlabelled
-      // diamond on them (the hover card still works)
-      if (!m._task) { drawShape(g, x1, cy, m.status, 4.5); svg.appendChild(g); }
-      continue;
-    }
 
     // where it was planned, when the baseline is shown and it has moved: a thin bar just under a
     // task's bar, or a dashed outline of a milestone's shape
@@ -2508,7 +2597,17 @@ function renderGantt() {
       }
     }
 
-    if (m._task) {
+    if (isSummary(m)) {
+      // a summary, as in MS Project: a slim bar with its ends pointing down over its items; collapsed,
+      // their milestones sit on it as small diamonds
+      const bh = Math.max(6, Math.round(rm.barH * 0.42)), y0 = cy - bh / 2, leg = Math.min(6, (x2 - x1) / 2);
+      g.appendChild(svgEl('path', {
+        d: `M ${x1} ${y0} H ${x2} V ${y0 + bh + 5} L ${x2 - leg} ${y0 + bh} H ${x1 + leg} L ${x1} ${y0 + bh + 5} Z`,
+        fill: `url(#${gradId(m.status)})`, stroke: c.dark, 'stroke-width': 1.2, 'stroke-linejoin': 'round', filter: 'url(#ms-shadow)', class: 'gantt-shape',
+      }));
+      for (const k of m._marks) drawShape(g, xOf(k._s), cy, k.status, 4);
+      if (onPath) g.appendChild(svgEl('rect', { x: x1 - 2.5, y: y0 - 2.5, width: Math.max(2, x2 - x1) + 5, height: bh + 10, rx: 3, fill: 'none', stroke: G.accent, 'stroke-width': 1.8, 'pointer-events': 'none', class: 'gantt-crit' }));
+    } else if (m._task) {
       const bh = rm.barH;
       g.appendChild(svgEl('rect', {
         x: x1, y: cy - bh / 2, width: Math.max(2, x2 - x1), height: bh, rx: Math.min(5, bh / 3),
@@ -2521,7 +2620,7 @@ function renderGantt() {
       }));
       if (m._side === 'inside') {
         g.appendChild(titleText({ x: x1 + 8, y: cy + 4.5, 'font-size': 12, 'font-weight': 600, fill: c.text }, m, c.text, c.text));
-        if (m._meta) g.appendChild(svgEl('text', { x: x1 + 2, y: cy + bh / 2 + 13, 'font-size': 10.5, fill: G.muted, ...halo() }, m._meta));
+        if (m._meta) g.appendChild(haloed(svgEl('text', { x: x1 + 2, y: cy + bh / 2 + 13, 'font-size': 10.5, fill: G.muted }, m._meta)));
       }
     } else {
       // stem down to sub-stream bottom for readability
@@ -2538,7 +2637,7 @@ function renderGantt() {
         g.appendChild(svgEl('path', { d: `M ${x1} ${cy - s} L ${x1 + s} ${cy} L ${x1} ${cy + s} L ${x1 - s} ${cy} Z`, fill: 'none', stroke: G.accent, 'stroke-width': 1.8, 'pointer-events': 'none', class: 'gantt-crit' }));
       }
     }
-    // a flagged roll-up clash: a red flag on the milestone's top-left corner
+    // a flagged milestone clash: a red flag on the milestone's top-left corner
     if (clashedInto.has(m.id)) {
       const fx = m._task ? x1 + 1 : x1 - rm.shapeS - 1, fy = m._task ? cy - rm.barH / 2 : cy - rm.shapeS - 1;
       const flag = svgEl('g', { class: 'gantt-clash', 'pointer-events': 'none' });
@@ -2548,9 +2647,9 @@ function renderGantt() {
     }
     if (m._side !== 'inside') {
       const anchor = m._side === 'left' ? 'end' : 'start';
-      const ty = rm.detail && !m._summary ? cy + 1 : cy + 4.5;
-      g.appendChild(titleText({ x: m._lx, y: ty, 'text-anchor': anchor, 'font-size': 12.5, 'font-weight': 600, fill: G.text, ...halo() }, m, G.accent, G.muted));
-      if (m._meta) g.appendChild(svgEl('text', { x: m._lx, y: cy + 15, 'text-anchor': anchor, 'font-size': 10.5, fill: G.muted, ...halo() }, m._meta));
+      const ty = rm.detail ? cy + 1 : cy + 4.5;
+      g.appendChild(haloed(titleText({ x: m._lx, y: ty, 'text-anchor': anchor, 'font-size': 12.5, 'font-weight': 600, fill: G.text }, m, G.accent, G.muted)));
+      if (m._meta) g.appendChild(haloed(svgEl('text', { x: m._lx, y: cy + 15, 'text-anchor': anchor, 'font-size': 10.5, fill: G.muted }, m._meta)));
     }
     // a use case link: a dark badge with a document on its bottom-right corner
     if (m.use_case_url && !linkHidden('use_case_url')) {
@@ -2573,10 +2672,19 @@ function renderGantt() {
     // invisible grab zones over a task's ends, reaching past the bar and on top of its label, so
     // its ends are easy to catch (they wear the resize cursor)
     const w = x2 - x1, gw = GRIP_OUT + Math.min(GRIP_IN, w / 3);
-    if (m._task && w >= GRIP_MIN_W) for (const x of [x1 - GRIP_OUT, x2 + GRIP_OUT - gw]) {
+    if (m._task && !m._kids && w >= GRIP_MIN_W) for (const x of [x1 - GRIP_OUT, x2 + GRIP_OUT - gw]) {
       g.appendChild(svgEl('rect', { x, y: cy - rm.barH / 2 - 2, width: gw, height: rm.barH + 4, fill: 'transparent', class: 'gantt-grip' }));
     }
     svg.appendChild(g);
+    // a summary's caret, to collapse or expand it (not in a folded stream, which shows only summaries)
+    if (m._kids && !collapsedStreams().has(m.stream_id)) {
+      const t = svgEl('g', { class: 'summary-toggle', 'data-summary': m.id, role: 'button', tabindex: 0, 'aria-expanded': String(!m._closed), 'aria-label': `${m._closed ? 'Expand' : 'Collapse'} ${m.title}` });
+      const tx = x1 - SUM_CARET_W / 2 - 2;
+      t.appendChild(svgEl('rect', { x: tx - 7, y: cy - 8, width: 14, height: 16, rx: 3, fill: 'transparent' }));
+      t.appendChild(svgEl('path', { d: m._closed ? `M ${tx - 2} ${cy - 4.5} l 4.5 4.5 l -4.5 4.5` : `M ${tx - 4.5} ${cy - 2} l 4.5 4.5 l 4.5 -4.5`, fill: 'none', stroke: G.text, 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      t.appendChild(svgEl('title', {}, m._closed ? `Show the ${count(m._kids, T.item, T.items)} under it` : `Collapse: show just the summary`));
+      svg.appendChild(t);
+    }
   }
 
   // ---- today line (on top of the items, but see-through so labels stay readable) ----
@@ -2603,6 +2711,7 @@ function renderGantt() {
   container.appendChild(svg);
   syncGanttSticky();
   if (kbId) svg.querySelector(`.gantt-item[data-id="${kbId}"]`)?.classList.add('kb');
+  if (ganttSel.size) markGanttSel();
   markRecentMoved(svg);
   focusLinks(null); // keep a pinned item's chain picked out
 }
@@ -2692,7 +2801,7 @@ function markRecentMoved(svg) {
 
 // Which part of an item the pointer is on: a task's ends are for resizing.
 function dragModeAt(g, m, clientX) {
-  if (!isTask(m)) return 'move';
+  if (!isTask(m) || (isSummary(m) && hasKids(m))) return 'move'; // a summary's length is its items'
   const bar = g.querySelector('.gantt-shape');
   if (!bar) return 'move';
   const r = bar.getBoundingClientRect();
@@ -2738,7 +2847,7 @@ function onDragMove(e) {
     <div class="tip-row">${p.error ? escAttr(p.error) : isTask(m) ? `${fmtShort(p.start)} – ${fmtNice(p.end)} <span class="tip-muted">(${daysText(daysBetween(p.start, p.end) + 1)})</span>` : fmtNice(p.end)}</div>
     ${p.moved ? `<div class="tip-row tip-late amber">Moves ${count(p.moved, `${T.item} downstream`, `${T.items} downstream`)}</div>` : ''}
     ${p.topLevel?.length ? `<div class="tip-row tip-tl">⚠ Changes top level ${p.topLevel.length > 1 ? T.milestones : T.milestone} under change control: ${p.topLevel.map(x => escAttr(fullLabel(x))).join(', ')}</div>` : ''}
-    ${p.clashes.map(x => `<div class="tip-row tip-tl">⚑ ${escAttr(itemLabel(x.c))} would end ${daysText(x.gap)} after ${escAttr(fullLabel(x.p))}, which it rolls up to</div>`).join('')}
+    ${p.clashes.map(x => `<div class="tip-row tip-tl">⚑ ${escAttr(itemLabel(x.c))} would end ${daysText(x.gap)} after ${escAttr(fullLabel(x.p))}, which depends on it</div>`).join('')}
     <div class="tip-hint">${p.topLevel?.length || p.clashes.length ? 'Let go to choose and confirm' : 'Let go to save'} · Esc to cancel</div>`;
   tipAvoid = [];
   tip.classList.add('show');
@@ -2774,6 +2883,10 @@ function ganttKeyNav(e) {
   if (e.target.closest('.stream-toggle') && (e.key === 'Enter' || e.key === ' ')) {
     e.preventDefault();
     return toggleStream(e.target.closest('.stream-toggle').dataset.stream);
+  }
+  if (e.target.closest('.summary-toggle') && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    return toggleSummary(e.target.closest('.summary-toggle').dataset.summary);
   }
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', 'Escape', ' '].includes(e.key)) return;
   const gs = [...document.querySelectorAll('#gantt-container .gantt-item')];
@@ -2821,8 +2934,8 @@ function setKbItem(id) {
   }, 160);
 }
 
-// Everything linked to an item, however distantly: upstream is what it waits on and what rolls up
-// into it; downstream is what waits on it and what it rolls up to. Worked out once per render.
+// Everything linked to an item, however distantly: upstream is what it waits on; downstream is
+// what waits on it. Worked out once per render.
 let chainLinks = null; // { succ, pred }
 function chainParts(id) {
   if (!chainLinks) {
@@ -2919,6 +3032,22 @@ function toggleStream(id, fold) {
   const set = new Set(all[state.workspaceId] || []);
   if (fold ?? !set.has(id)) set.add(id); else set.delete(id);
   saveAppPrefs({ folded: { ...all, [state.workspaceId]: [...set] } });
+  renderGantt();
+}
+// Collapsed summaries, by id, remembered per workspace in this browser.
+function collapsedSummaries() {
+  return new Set(loadAppPrefs().closedSummaries?.[state.workspaceId] || []);
+}
+function toggleSummary(id, close) {
+  const all = loadAppPrefs().closedSummaries || {};
+  const set = new Set(all[state.workspaceId] || []);
+  if (close ?? !set.has(id)) set.add(id); else set.delete(id);
+  saveAppPrefs({ closedSummaries: { ...all, [state.workspaceId]: [...set] } });
+  renderGantt();
+}
+function collapseAllSummaries(close) {
+  const all = loadAppPrefs().closedSummaries || {};
+  saveAppPrefs({ closedSummaries: { ...all, [state.workspaceId]: close ? state.items.filter(m => m.workspace_id === state.workspaceId && isSummary(m)).map(m => m.id) : [] } });
   renderGantt();
 }
 function foldAllStreams(fold) {
@@ -3044,10 +3173,8 @@ function renderGanttFilters() {
   document.getElementById('legend-baseline').hidden = !(state.showBaseline && moved);
   document.getElementById('link-mode').value = state.linkMode;
   document.getElementById('toggle-deps').checked = state.showDeps;
-  document.getElementById('toggle-rollups').checked = state.showRollups;
-  document.getElementById('link-mode').disabled = !state.showDeps && !state.showRollups;
+  document.getElementById('link-mode').disabled = !state.showDeps;
   document.getElementById('legend-deps').hidden = state.linkMode === 'none' || !state.showDeps;
-  document.getElementById('legend-rollups').hidden = state.linkMode === 'none' || !state.showRollups;
   document.getElementById('toggle-baseline').checked = state.showBaseline;
   document.getElementById('toggle-critical').checked = state.showCritical;
   document.getElementById('critical-note').textContent = criticalNote();
@@ -3174,10 +3301,12 @@ function showTip(m, e) {
     ${baselineRow(m)}
     ${floatRows(m).map(([crit, text]) => `<div class="tip-row ${crit ? 'tip-crit' : 'tip-muted'}">${escAttr(text)}</div>`).join('')}
     ${where ? `<div class="tip-row tip-muted">${where}</div>` : ''}
+    ${isSummary(m) ? `<div class="tip-row tip-muted">${summaryTipText(m)}</div>` : ''}
+    ${m.summary_id && itemById(m.summary_id) ? `<div class="tip-row tip-muted">Under ${escAttr(fullLabel(itemById(m.summary_id)))}</div>` : ''}
     ${tipLinks(m)}
     ${m.description ? `<div class="tip-desc">${escAttr(m.description)}</div>` : ''}
     ${[['key_results', 'Key results'], ['metric_measures', 'Metric measures']].filter(([k]) => m[k] && !linkHidden(k)).map(([k, l]) => `<div class="tip-desc"><b>${l}:</b> ${escAttr(m[k])}</div>`).join('')}
-    ${itemLinks(m).map(([k, u]) => `<div class="tip-row tip-muted">${k}: ${escAttr(u.replace(/^https?:\/\/(www\.)?/i, ''))}</div>`).join('')}
+    ${itemLinks(m).map(([k, u]) => `<div class="tip-row tip-muted tip-url">${k}: ${escAttr(shortUrl(u, 40))}</div>`).join('')}
     ${lastReportLine(m)}
     ${raidTipLine(m)}
     <div class="tip-hint">Click to update RAG or dates, or to report</div>`;
@@ -3186,23 +3315,18 @@ function showTip(m, e) {
   tip.classList.add('show');
   moveTip(e);
 }
-// Flagged roll-up clashes: this item ends after what it rolls up to, or things rolling up to it end after it.
+// Flagged milestone clashes: this item ends after a milestone that depends on it, or (on a
+// milestone) things it depends on end after it.
 function clashTipRows(m) {
-  const own = clashOf(m);
   return [
-    own && `<div class="tip-row tip-tl">⚑ Ends ${daysText(own.gap)} after ${escAttr(fullLabel(own.p))}, which it rolls up to</div>`,
+    ...rollupClashes().filter(x => x.c === m).map(x => `<div class="tip-row tip-tl">⚑ Ends ${daysText(x.gap)} after ${escAttr(fullLabel(x.p))}, which depends on it</div>`),
     ...clashesInto(m).map(x => `<div class="tip-row tip-tl">⚑ ${escAttr(fullLabel(x.c))} ends ${daysText(x.gap)} after this</div>`),
   ].filter(Boolean).join('');
 }
-// Roll-up links both ways: what this item rolls up to, and what rolls up to it.
+// How far the item's chain of dependencies reaches, both ways.
 function tipLinks(m) {
-  const parent = m.parent && state.items.find(p => p.id === m.parent);
-  const kids = state.items.filter(k => k.parent === m.id).sort(cmpRef);
-  const ref = (x) => `<span class="tip-ref">${escAttr(itemLabel(x))}</span>`;
   const { up, down } = chainParts(m.id);
   return [
-    parent && `<div class="tip-links"><b>Rolls up to</b> ${ref(parent)} ${escAttr(parent.title)}</div>`,
-    kids.length && `<div class="tip-links"><b>Rolled up from</b> ${kids.map(ref).join(', ')}</div>`,
     (up.size || down.size) && `<div class="tip-links tip-chain"><b>Chain</b> ${[up.size && `waits on ${up.size}`, down.size && `holds up ${down.size}`].filter(Boolean).join(' · ')}</div>`,
   ].filter(Boolean).join('');
 }
@@ -3231,18 +3355,27 @@ function hideTip() {
 let editing = null; // item being edited; null when adding a new one
 let editOpened = null; // its values when the dialog opened
 let edDeps = [];
+let edFeeds = null; // adding a new item from a milestone's ＋: the milestone, which will depend on it
 
-const EDIT_FIELDS = ['ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'status', 'parent',
+const EDIT_FIELDS = ['ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'status', 'summary_id',
   'gitlab_url', 'use_case_url', 'key_results', 'metric_measures'];
 const URL_FIELDS = { gitlab_url: 'GitLab URL', use_case_url: 'Use case URL' };
 
 const isWebUrl = (u) => { try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; } };
 // "gitlab.example.com/x" → "https://gitlab.example.com/x"; anything else is left as typed.
 const withScheme = (u) => (u && !/^[a-z][\w+.-]*:/i.test(u) ? `https://${u}` : u);
-// A link that opens in a new tab, shown without the https:// prefix.
+// A web address as shown: without https:// and www., and when long, cut in the middle so both
+// the site and the end of the path (the page, the merge request …) still show.
+const shortUrl = (u, max = 48) => {
+  const s = String(u || '').replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
+  if (s.length <= max) return s;
+  const tail = Math.round(max * 0.4);
+  return `${s.slice(0, max - tail - 1)}…${s.slice(-tail)}`;
+};
+// A link that opens in a new tab, shown shortened (the full address is its tooltip).
 const linkOut = (u) => isWebUrl(u)
-  ? `<a href="${escAttr(u)}" target="_blank" rel="noopener noreferrer" title="${escAttr(u)}">${escAttr(u.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''))}</a>`
-  : escAttr(u);
+  ? `<a class="url-link" href="${escAttr(u)}" target="_blank" rel="noopener noreferrer" title="${escAttr(u)}">${escAttr(shortUrl(u))}</a>`
+  : `<span class="url-link">${escAttr(u)}</span>`;
 // A workspace can switch off the optional fields and features it doesn't use (its `hidden` list):
 // those fields leave the grid, the edit dialog and the Gantt chart; 'reports' hides reporting everywhere.
 const LINK_FIELDS = ['gitlab_url', 'use_case_url', 'key_results', 'metric_measures'];
@@ -3253,7 +3386,8 @@ const itemLinks = (m) => Object.entries({ GitLab: 'gitlab_url', 'Use case': 'use
   .filter(([, k]) => m[k] && !linkHidden(k, m.workspace_id || undefined)).map(([l, k]) => [l, m[k]]);
 
 // With `copy` (and no m), a new item starts as a copy of that one: Duplicate on the chart.
-// With `under`, a new item starts as a child of that one (it rolls up to it), a task by default.
+// With `under`, a new item starts as a child of that one (indented under it if it's a summary, else
+// rolling up to it), a task by default.
 function openEditDialog(m, copy, under) {
   hideTip();
   editing = m;
@@ -3263,12 +3397,15 @@ function openEditDialog(m, copy, under) {
   const today = fmtISO(new Date());
   const v = m || (under && {
     ref: '', title: '', description: '', stream_id: under.stream_id, substream: under.substream, owner: under.owner, gitlab_url: '', use_case_url: '', key_results: '', metric_measures: '',
-    type: 'task', start: under.end || under.start || today, end: under.end || under.start || today, status: DEFAULT_STATUS, parent: under.id, deps: [],
+    type: 'task', start: under.end || under.start || today, end: under.end || under.start || today, status: DEFAULT_STATUS, deps: [],
+    ...(isSummary(under) ? { summary_id: under.id, start: under.start || today } : { summary_id: under.summary_id || '' }),
   }) || (copy && { ...copy, ref: '', title: `${copy.title} (copy)`, deps: [...copy.deps] }) || {
     ref: '', title: '', description: '', stream_id: last?.stream_id || workspaceStreams()[0]?.id || '', substream: '', owner: '', gitlab_url: '', use_case_url: '', key_results: '', metric_measures: '',
-    type: 'milestone', start: today, end: today, status: DEFAULT_STATUS, parent: '', deps: [],
+    type: 'milestone', start: today, end: today, status: DEFAULT_STATUS, deps: [], summary_id: '',
   };
+  edFeeds = !m && under && !isSummary(under) ? under : null;
   f.type.innerHTML = typeOptions(v.type);
+  f.summary_id.innerHTML = summaryOptions(m, v.summary_id);
   f.status.innerHTML = statusOptions(v.status);
   f.stream_id.innerHTML = streamOptions(v.stream_id);
   for (const k of EDIT_FIELDS) f[k].value = v[k] ?? '';
@@ -3278,7 +3415,7 @@ function openEditDialog(m, copy, under) {
   if (!v.stream_id) { pickEdStream(f.stream_id, true); f.newstream.value = m ? '' : 'General'; } // no streams yet: name the first
   edDeps = [...v.deps];
 
-  document.getElementById('ed-heading').textContent = m ? `Edit ${itemLabel(m)}` : copy ? `Duplicate ${itemLabel(copy)}` : under ? `New ${T.item} under ${itemLabel(under)}` : `New ${T.item}`;
+  document.getElementById('ed-heading').textContent = m ? `Edit ${itemLabel(m)}` : copy ? `Duplicate ${itemLabel(copy)}` : under ? (edFeeds ? `New ${T.item} for ${itemLabel(under)}` : `New ${T.item} under ${itemLabel(under)}`) : `New ${T.item}`;
   document.getElementById('ed-delete').hidden = !m;
   document.getElementById('ed-report').hidden = !m || reportsOff();
   const n = m ? reportsFor(m.id).length : 0;
@@ -3295,7 +3432,6 @@ function openEditDialog(m, copy, under) {
   refreshDatalists();
   refreshEdSubstreams(f);
   renderEdDeps();
-  renderEdParent();
   updateEdType();
   document.getElementById('edit-dialog').showModal();
   f.title.focus();
@@ -3346,21 +3482,11 @@ function renderEdDeps() {
     `<input id="ed-adddep" class="add-dep" placeholder="+ add dependency…" autocomplete="off" />`;
 }
 
-// What the item rolls up to: a chip once chosen, otherwise a box that opens the same searchable list.
-function renderEdParent() {
-  const id = document.getElementById('edit-form').elements.parent.value;
-  const p = id && state.items.find(x => x.id === id);
-  document.getElementById('ed-parent').innerHTML = id
-    ? `<span class="chip" title="${escAttr(p?.title)}">${escAttr(p ? itemLabel(p) : '(deleted)')}<button type="button" data-edrm="${escAttr(id)}" title="Clear">×</button></span>`
-    : `<input id="ed-addparent" class="add-dep" placeholder="+ choose ${T.milestone}…" autocomplete="off" />`;
-}
-
 /* A dependency is picked from a searchable list rather than a plain dropdown: type to narrow it by
    ref, title, stream or sub-stream, and each entry shows where it sits (stream › sub-stream).
    The box fires a `deppick` event carrying the chosen item's id. */
 function depCandidates(input) {
   if (input.id === 'ed-adddep') return state.items.filter(p => p !== editing && !edDeps.includes(p.id));
-  if (input.id === 'ed-addparent') return state.items.filter(p => !isTask(p) && p !== editing);
   const m = state.items[+input.dataset.adddep];
   return m ? state.items.filter(p => p.id !== m.id && !m.deps.includes(p.id)) : [];
 }
@@ -3437,10 +3563,18 @@ document.addEventListener('scroll', (e) => { if (depPop && !depPop.el.contains(e
 // A milestone shows one date; a task shows start and end.
 function updateEdType() {
   const f = document.getElementById('edit-form').elements;
-  const task = f.type.value === 'task';
+  const task = f.type.value === 'task' || f.type.value === 'summary';
   const badge = document.getElementById('ed-type');
   badge.textContent = typeLabel(f.type.value);
-  badge.className = 'type-badge ' + (task ? 'task' : f.type.value === 'top' ? 'ms tl' : 'ms');
+  badge.className = 'type-badge ' + (f.type.value === 'summary' ? 'task sum' : task ? 'task' : f.type.value === 'top' ? 'ms tl' : 'ms');
+  // a summary's RAG comes from its items; its dates do too, and changing them moves its items
+  const kids = editing && f.type.value === 'summary' ? descendantsOf(editing.id).filter(x => !isSummary(x)).length : 0;
+  f.status.disabled = !!kids;
+  const note = document.getElementById('ed-sum-note');
+  note.hidden = !kids && !(editing && isSummary(editing) && hasKids(editing));
+  note.textContent = kids
+    ? `A summary of ${count(kids, T.item, T.items)}: its dates run from the first start to the last end and its RAG is the worst of theirs. Changing its dates moves them all.`
+    : `Its ${T.items} move up a level when it stops being a summary.`;
   document.getElementById('ed-start').classList.toggle('invisible', !task);
   document.getElementById('ed-end-label').textContent = task ? 'End' : 'Date';
   if (!task) f.start.value = f.end.value;
@@ -3497,10 +3631,15 @@ async function submitEditDialog(e) {
   };
   let m = editing;
   if (!m) {
-    m = { id: nextId(), workspace_id: state.workspaceId, ...changes, parent: '', deps: [] };
+    m = { id: nextId(), workspace_id: state.workspaceId, ...changes, deps: [] };
     state.items.push(m);
   }
-  const res = await guardChange(() => updateItem(m, changedFrom(changes, editOpened)));
+  // From a milestone's ＋, the milestone depends on the new item (its clash, if any, is asked about).
+  const feeds = !editing && edFeeds && state.items.includes(edFeeds) ? edFeeds : null;
+  const res = await guardChange(() => {
+    if (feeds && !feeds.deps.includes(m.id)) feeds.deps.push(m.id);
+    return updateItem(m, changedFrom(changes, editOpened));
+  });
   if (!res) { dropped(); return; } // cancelled: the dialog stays open with the change in it
   if (res.error) { dropped(); return (err.textContent = res.error); }
   document.getElementById('edit-dialog').close();
@@ -3508,7 +3647,7 @@ async function submitEditDialog(e) {
   growRangeTo([m.id, ...res.moved]);
   rerenderCurrentView();
   if (isShown('editor')) { // redraw the Items grid so saving can't copy its old values back; a new item goes at the bottom
-    if (!editing && m.parent && grid.tree) renderEditor([m.id]); // a child goes in under its parent
+    if (!editing && m.summary_id && grid.tree) renderEditor([m.id]); // a child goes in under its summary
     else refreshEditor(editing ? [] : [m.id]);
     if (!editing) document.querySelector(`#editor-body tr[data-id="${m.id}"]`)?.scrollIntoView({ block: 'nearest' });
   }
@@ -4130,7 +4269,7 @@ const GRID_COLS = [
   { key: 'status', label: 'RAG', w: 125, kind: 'status' },
   { key: 'start', label: 'Start', w: 135, kind: 'date', show: fmtNice },
   { key: 'end', label: 'End', w: 135, kind: 'date', show: fmtNice },
-  { key: 'parent', label: 'Rolls up to', w: 170, show: itemShow, order: byItemRef, blank: '(None)' },
+  { key: 'summary_id', label: 'Parent', w: 170, title: 'The summary it’s under (Group under new summary, Indent and Outdent on the selection bar set it too)', show: itemShow, order: byItemRef, blank: '(None)' },
   { key: 'type', label: 'Type', w: 170, title: 'A single date (diamond; top level ones are under change control and ringed) or a date range (bar)', show: typeLabel },
   { key: 'deps', label: 'Depends on', w: 190, show: itemShow, order: byItemRef, blank: '(None)' },
   { key: 'stream', label: 'Stream', w: 120, vals: (m) => streamName(m.stream_id), blank: '(No stream)' },
@@ -4150,7 +4289,7 @@ const grid = makeTable({
   table: 'editor-table',
   store: 'milestone-tracker.grid',
   mode: 'quick',
-  tree: true, // show items under the one they roll up to, indented
+  tree: true, // show items under their summary, indented
   rows: () => state.items,
   cols: () => (grid.mode === 'quick'
     ? Object.entries(QUICK_COLS).map(([k, o]) => ({ ...GRID_COLS.find(c => c.key === k), ...o }))
@@ -4170,7 +4309,7 @@ function setGridMode(mode) {
 function gridValue(m, key, byId) {
   switch (key) {
     case 'id': return +m.id;
-    case 'parent': return m.parent ? fullLabel(byId.get(m.parent)) : '';
+    case 'summary_id': return m.summary_id ? fullLabel(byId.get(m.summary_id)) : '';
     case 'deps': return m.deps.map(d => fullLabel(byId.get(d))).join(' ');
     case 'stream': return streamName(m.stream_id);
     default: return m[key] ?? '';
@@ -4183,10 +4322,10 @@ function gridValue(m, key, byId) {
 // Sorting, filtering, switching mode or view puts everything back in order.
 let gridOrder = null; // ids in the order last shown
 let gridKnown = null; // every item id at that point, so new items can be told apart
-let gridParents = new Set(); // ids of shown items that have shown items rolling up to them
-let gridDepth = new Map(); // item id -> how many shown items it rolls up through (0 = top of a branch)
+let gridParents = new Set(); // ids of shown summaries that have shown items under them
+let gridDepth = new Map(); // item id -> how many shown summaries it's under (0 = top of a branch)
 
-// With the hierarchy on, each item sits under the one it rolls up to, indented by its depth.
+// With the hierarchy on, each item sits under its summary, indented by its depth (MS Project's outline).
 // Only items that are shown count as ancestors, so a filter that hides a parent leaves its
 // children as tops of their own branches. `reorder` false (editing) only works out the depths.
 function hierarchy(rows, reorder) {
@@ -4194,8 +4333,8 @@ function hierarchy(rows, reorder) {
   gridParents = new Set();
   if (!grid.tree) return rows;
   const shown = new Map(rows.map(r => [r.m.id, r]));
-  const parentOf = (m) => (m.parent && m.parent !== m.id && shown.has(m.parent) ? m.parent : '');
-  const depthOf = (m) => { // a loop of roll-ups stops at the first repeat
+  const parentOf = (m) => (m.summary_id && m.summary_id !== m.id && shown.has(m.summary_id) ? m.summary_id : '');
+  const depthOf = (m) => { // a loop stops at the first repeat
     let d = 0;
     for (let p = parentOf(m), seen = new Set([m.id]); p && !seen.has(p); p = parentOf(shown.get(p).m)) { seen.add(p); d++; }
     return d;
@@ -4207,7 +4346,7 @@ function hierarchy(rows, reorder) {
   const out = [], done = new Set();
   const walk = (r) => { if (done.has(r.m.id)) return; done.add(r.m.id); out.push(r); (kids.get(r.m.id) || []).forEach(walk); };
   rows.filter(r => !gridDepth.get(r.m.id)).forEach(walk);
-  rows.forEach(walk); // anything left is in a roll-up loop
+  rows.forEach(walk); // anything left is in a loop
   return out;
 }
 function gridRows(keepOrder) {
@@ -4262,7 +4401,6 @@ function renderEditor(highlight = [], keepOrder = false) {
   body.querySelector('.grid-empty')?.parentElement.remove();
   const existing = new Map([...body.children].map(tr => [tr.dataset.id, tr]));
   const byId = new Map(state.items.map(m => [m.id, m]));
-  const milestones = state.items.filter(m => !isTask(m)).sort(cmpRef);
   const refCount = new Map();
   for (const m of state.items) if (m.ref) refCount.set(m.ref, (refCount.get(m.ref) || 0) + 1);
 
@@ -4288,8 +4426,6 @@ function renderEditor(highlight = [], keepOrder = false) {
     }
     tr.classList.toggle('selected', gridSel.has(m.id));
 
-    const parentOpts = milestones.filter(p => p.id !== m.id);
-    if (m.parent && !parentOpts.some(p => p.id === m.parent)) parentOpts.push(byId.get(m.parent));
     const chips = m.deps.map(d => `
       <span class="chip" title="${escAttr(byId.get(d)?.title)}">${escAttr(itemLabel(byId.get(d)))}<button data-rmdep="${i}" data-dep="${d}" title="Remove dependency">×</button></span>`).join('');
     const dup = refCount.get(m.ref) > 1;
@@ -4297,7 +4433,10 @@ function renderEditor(highlight = [], keepOrder = false) {
     const clash = clashOf(m);
 
     const quick = grid.mode === 'quick';
-    const addKid = task ? '<span class="btn-add-child gap"></span>' : `<button class="btn-add-child" data-addchild="${m.id}" title="Add an item under this one (it will roll up to ${escAttr(itemLabel(m))})">＋</button>`;
+    const addKid = task && !isSummary(m) ? '<span class="btn-add-child gap"></span>'
+      : `<button class="btn-add-child" data-addchild="${m.id}" title="${isSummary(m) ? `Add an item under this summary` : `Add ${withArticle(T.task)} that ${escAttr(itemLabel(m))} depends on`}">＋</button>`;
+    const sumKids = isSummary(m) && state.items.some(x => x.summary_id === m.id);
+    const sumOpts = summaryOptions(m, m.summary_id);
     // A milestone's two date cells are one date: editing either moves the milestone.
     const dateTitle = task ? '' : ` title="${escAttr(`${T.Milestone} — changing this date moves it. Change the type to ${T.Task} to give it a date range.`)}"`;
     const cells = {
@@ -4316,10 +4455,10 @@ function renderEditor(highlight = [], keepOrder = false) {
       use_case_url: `<input data-i="${i}" data-k="use_case_url" type="url" value="${escAttr(m.use_case_url)}" placeholder="https://…" />`,
       start: `<input data-i="${i}" data-k="start" type="date" value="${escAttr(m.start)}"${dateTitle} />`,
       end: `<input data-i="${i}" data-k="end" type="date" value="${escAttr(m.end)}"${late || clash ? ` class="${late ? 'late' : 'clash'}" title="${escAttr([
-        late && lateText(m), clash && `Flagged: ends ${daysText(clash.gap)} after ${fullLabel(clash.p)}, which it rolls up to`].filter(Boolean).join(' · '))}"` : dateTitle} />`,
-      status: quick ? `<div class="rag-pick sm compact">${ragButtons(m.status, `data-i="${i}"`)}</div>`
-        : `<select data-i="${i}" data-k="status" class="status-sel" style="color:${pal(m.status).dark}">${statusOptions(m.status)}</select>`,
-      parent: `<select data-i="${i}" data-k="parent"><option value="">—</option>${parentOpts.map(p => `<option value="${p.id}" ${p.id === m.parent ? 'selected' : ''}>${escAttr(fullLabel(p))}</option>`).join('')}</select>`,
+        late && lateText(m), clash && `Flagged: ends ${daysText(clash.gap)} after ${fullLabel(clash.p)}, which depends on it`].filter(Boolean).join(' · '))}"` : dateTitle} />`,
+      status: quick ? `<div class="rag-pick sm compact${sumKids ? ' q-locked' : ''}"${sumKids ? ' title="A summary’s RAG is the worst of its items’"' : ''}>${ragButtons(m.status, `data-i="${i}"`)}</div>`
+        : `<select data-i="${i}" data-k="status" class="status-sel" style="color:${pal(m.status).dark}"${sumKids ? ' disabled title="A summary’s RAG is the worst of its items’"' : ''}>${statusOptions(m.status)}</select>`,
+      summary_id: `<select data-i="${i}" data-k="summary_id">${sumOpts}</select>`,
       deps: `<div class="deps">${chips}<input data-adddep="${i}" class="add-dep" placeholder="+ add" autocomplete="off" /></div>`,
       actions: quick ? (reportsOff() ? '' : `<button class="btn btn-sm" data-report="${m.id}" title="Write a report on this ${escAttr(T.item)}">New report</button>`)
         : `<button class="btn-del" data-del="${i}" title="Delete row">✕</button>`,
@@ -4386,7 +4525,7 @@ async function applyTableChange(m, changes, msg) {
     return refreshEditor();
   }
   growRangeTo([m.id, ...res.moved]);
-  if ('parent' in changes && grid.tree) renderEditor(res.moved); // it belongs under its new parent now
+  if ('summary_id' in changes && grid.tree) renderEditor(res.moved); // it belongs under its new parent now
   else refreshEditor(res.moved);
   scheduleSave([msg, movedMessage(m, res.moved)].filter(Boolean).join(' · '));
 }
@@ -4419,9 +4558,9 @@ function onEditorChange(e) {
     return applyTableChange(m, { type: t.value }, `${itemLabel(m)} is now ${withArticle(typeLabel(t.value).toLowerCase())}`);
   }
 
-  if (k === 'parent') {
+  if (k === 'summary_id') {
     syncEditorToState(t);
-    return applyTableChange(m, { parent: t.value });
+    return applyTableChange(m, { [k]: t.value });
   }
 
   if (k === 'start' || k === 'end') {
@@ -4453,8 +4592,10 @@ function onEditorClick(e) {
   const rag = e.target.closest('[data-rag]');
   if (rag) {
     syncEditorToState();
-    if (setRag(state.items[+rag.dataset.i], rag.dataset.rag)) {
-      rag.parentElement.querySelectorAll('[data-rag]').forEach(b => { b.setAttribute('aria-pressed', b === rag); b.tabIndex = b === rag ? 0 : -1; });
+    const m = state.items[+rag.dataset.i];
+    if (setRag(m, rag.dataset.rag)) {
+      if (m.summary_id) refreshEditor(); // the summaries above it show their new RAG too
+      else rag.parentElement.querySelectorAll('[data-rag]').forEach(b => { b.setAttribute('aria-pressed', b === rag); b.tabIndex = b === rag ? 0 : -1; });
     }
     return;
   }
@@ -4500,7 +4641,7 @@ let bulkField = 'status';
 
 const BULK_FIELDS = () => [
   ['status', 'RAG'], ['owner', 'Owner'], ['stream', 'Stream'], ['substream', 'Sub-stream'],
-  ['type', 'Type'], ['parent', 'Rolls up to'], ['shift', 'Dates — move by'],
+  ['type', 'Type'], ['summary_id', 'Parent'], ['shift', 'Dates — move by'],
 ];
 const selectedItems = () => state.items.filter(m => gridSel.has(m.id));
 
@@ -4534,8 +4675,7 @@ function bulkValueControl() {
     case 'stream': return '<span>to</span><input id="bulk-input" list="stream-list" placeholder="Stream" />';
     case 'substream': return `<span>to</span>${streams('substream-list')}`;
     case 'type': return `<span>to</span><select id="bulk-input">${typeOptions('milestone')}</select>`;
-    case 'parent': return `<span>to</span><select id="bulk-input"><option value="">— none —</option>${state.items.filter(m => !isTask(m)).sort(cmpRef)
-      .map(p => `<option value="${p.id}">${escAttr(fullLabel(p))}</option>`).join('')}</select>`;
+    case 'summary_id': return `<span>to</span><select id="bulk-input">${summaryOptions(null, '')}</select>`;
     case 'shift': return '<input id="bulk-input" type="number" step="1" value="7" /><span>days (negative for earlier)</span>';
   }
 }
@@ -4591,7 +4731,7 @@ async function applyBulk() {
   const ok = await guardChange(() => {
     done = skipped = 0;
     for (const m of items) {
-      if (bulkField === 'parent' && v === m.id) { skipped++; continue; } // can't roll up to itself
+      if (bulkField === 'summary_id' && v === m.id) { skipped++; continue; } // can't sit under itself
       if (updateItem(m, bulkField === 'stream' ? { stream_id: streamIdFor(m.workspace_id, v) } : { [bulkField]: v }).error) skipped++; else done++;
     }
     return true;
@@ -4602,7 +4742,154 @@ async function applyBulk() {
   refreshEditor(moved);
   if (done) offerUndo(snap, `${label} updated on ${count(done, T.item, T.items)}`);
   scheduleSave(`${label} updated on ${count(done, T.item, T.items)}` +
-    (skipped ? ` · ${skipped} skipped (would roll up to itself or create a loop)` : '') + also(moved));
+    (skipped ? ` · ${skipped} skipped (would sit under itself or create a loop)` : '') + also(moved));
+}
+
+// Group under a new summary (MS Project's Insert Summary Task): the selected items go under a new
+// summary, named here, which sits where they were (under their summary, if they shared one).
+// Outdent moves each selected item up a level, beside the summary it was under.
+async function bulkGroup() {
+  syncEditorToState();
+  const rows = [...document.querySelectorAll('#editor-body tr[data-id]')].map(tr => itemById(tr.dataset.id)).filter(Boolean);
+  const done = await groupIntoSummary(rows.filter(m => gridSel.has(m.id)));
+  if (!done) return;
+  if (!grid.tree) { grid.tree = true; saveTablePrefs(grid); document.getElementById('grid-tree').checked = true; } // show the outline that was just made
+  renderEditor([done.sum.id, ...done.tops.map(m => m.id)]);
+  selectAllShown(false);
+}
+// Makes a summary over `picked` (in the order shown) after asking for its name, as one change
+// with its own Undo. Shared by the Items selection bar and the plan's. Resolves to { sum, tops } or null.
+async function groupIntoSummary(picked) {
+  if (!picked.length) return null;
+  const name = ((await askText(`Group ${count(picked.length, T.item, T.items)} under a new summary`, { label: 'Name of the summary', ok: 'Group' })) || '').trim();
+  if (!name) return null;
+  const ids = new Set(picked.map(m => m.id));
+  // only the outermost picked items move: one already under another picked one stays with it
+  const tops = picked.filter(m => {
+    for (let p = itemById(m.summary_id), seen = new Set(); p && !seen.has(p.id); p = itemById(p.summary_id)) { if (ids.has(p.id)) return false; seen.add(p.id); }
+    return true;
+  });
+  const shared = tops.every(m => (m.summary_id || '') === (tops[0].summary_id || '')) ? tops[0].summary_id || '' : '';
+  const snap = snapshotData();
+  let sum;
+  const ok = await guardChange(() => {
+    const first = tops[0];
+    sum = {
+      id: nextId(), workspace_id: state.workspaceId, ref: '', title: name, type: 'summary', description: '', key_results: '', metric_measures: '',
+      stream_id: first.stream_id, substream: first.substream, owner: '', start: first.start, end: first.end, status: first.status,
+      deps: [], summary_id: shared, gitlab_url: '', use_case_url: '', baseline_start: '', baseline_end: '',
+    };
+    state.items.splice(Math.max(0, state.items.indexOf(first)), 0, sum); // where its first item was, as in MS Project
+    for (const m of tops) m.summary_id = sum.id;
+    rollUpSummaries();
+    return true;
+  });
+  if (!ok) return null;
+  const msg = `Grouped ${count(tops.length, T.item, T.items)} under the new summary “${name}”`;
+  offerUndo(snap, msg);
+  scheduleSave(msg);
+  return { sum, tops };
+}
+// Indent (MS Project): each selected item goes under the item above it at the same level in the
+// outline, which becomes a summary if it isn't one (a task's dates then follow its items). Selected
+// items next to each other go under the same one. Needs the hierarchy shown, so "above" is the outline.
+async function bulkIndent() {
+  syncEditorToState();
+  if (!grid.tree) { grid.tree = true; saveTablePrefs(grid); document.getElementById('grid-tree').checked = true; renderEditor(); }
+  const rows = [...document.querySelectorAll('#editor-body tr[data-id]')].map(tr => itemById(tr.dataset.id)).filter(Boolean);
+  const ids = new Set(rows.filter(m => gridSel.has(m.id)).map(m => m.id));
+  if (!ids.size) return;
+  // only the outermost picked items move: one under another picked one stays with it
+  const under = (m) => { for (let p = itemById(m.summary_id), seen = new Set(); p && !seen.has(p.id); p = itemById(p.summary_id)) { if (ids.has(p.id)) return true; seen.add(p.id); } return false; };
+  const moves = [], refused = [];
+  rows.forEach((m, i) => {
+    if (!ids.has(m.id) || under(m)) return;
+    let above = null;
+    for (let j = i - 1; j >= 0; j--) {
+      const r = rows[j];
+      if ((r.summary_id || '') === (m.summary_id || '') && !ids.has(r.id)) { above = r; break; }
+      if (r.id === m.summary_id) break; // reached its own summary: nothing above it at its level
+    }
+    if (!above) refused.push(`${itemLabel(m)} has nothing above it to go under`);
+    else if (!isTask(above)) refused.push(`${itemLabel(m)} can’t go under ${itemLabel(above)}, ${withArticle(typeName(above).toLowerCase())}`);
+    else moves.push([m, above]);
+  });
+  if (!moves.length) return flashStatus(refused[0] || 'Nothing to indent.', false);
+  const made = [...new Set(moves.map(([, a]) => a).filter(a => !isSummary(a)))];
+  if (made.length && !confirm(`${made.map(itemLabel).join(', ')} will become ${made.length > 1 ? 'summaries' : 'a summary'}: ${made.length > 1 ? 'their' : 'its'} dates and RAG will follow the ${T.items} under ${made.length > 1 ? 'them' : 'it'}. Carry on?`)) return;
+  const snap = snapshotData();
+  const ok = await guardChange(() => {
+    for (const a of made) a.type = 'summary';
+    for (const [m, a] of moves) m.summary_id = a.id;
+    rollUpSummaries();
+    return true;
+  });
+  if (!ok) return;
+  const msg = `Indented ${count(moves.length, T.item, T.items)}` + (refused.length ? ` · ${refused.length} left where ${refused.length > 1 ? 'they were' : 'it was'}` : '');
+  renderEditor(moves.map(([m]) => m.id));
+  offerUndo(snap, msg);
+  scheduleSave(msg);
+}
+async function bulkOutdent() {
+  syncEditorToState();
+  const picked = await outdentItems(selectedItems());
+  if (picked) renderEditor(picked.map(m => m.id));
+}
+// Moves the items that are under a summary up a level, as one change. Resolves to those moved, or null.
+async function outdentItems(items) {
+  const picked = items.filter(m => m.summary_id);
+  if (!picked.length) { flashStatus('Nothing selected is under a summary.', false); return null; }
+  const snap = snapshotData();
+  const ok = await guardChange(() => {
+    for (const m of picked) m.summary_id = itemById(m.summary_id)?.summary_id || '';
+    rollUpSummaries();
+    return true;
+  });
+  if (!ok) return null;
+  const msg = `Moved ${count(picked.length, T.item, T.items)} up a level`;
+  offerUndo(snap, msg);
+  scheduleSave(msg);
+  return picked;
+}
+
+/* ---- selecting on the plan ---- */
+// ⌘-click (Ctrl-click, or Shift-click) items on the plan to select several; a bar then offers to
+// group them under a new summary or move them out of theirs, as the Items selection bar does.
+let ganttSel = new Set();
+function toggleGanttSel(id) {
+  if (ganttSel.has(id)) ganttSel.delete(id); else ganttSel.add(id);
+  markGanttSel();
+}
+function clearGanttSel() {
+  if (!ganttSel.size) return;
+  ganttSel.clear();
+  markGanttSel();
+}
+function markGanttSel() {
+  for (const id of [...ganttSel]) if (!itemById(id)) ganttSel.delete(id);
+  document.querySelectorAll('#gantt-container .gantt-item').forEach(g => g.classList.toggle('picked', ganttSel.has(g.dataset.id)));
+  const bar = document.getElementById('gantt-selbar');
+  bar.hidden = !ganttSel.size;
+  if (!ganttSel.size) return;
+  const picked = [...ganttSel].map(itemById);
+  document.getElementById('gsel-count').textContent = `${count(picked.length, T.item, T.items)} selected`;
+  document.getElementById('gsel-outdent').disabled = !picked.some(m => m.summary_id);
+}
+// The selection in the order of the plan's items (so the new summary goes where the first one was).
+const ganttPicked = () => state.items.filter(m => ganttSel.has(m.id));
+async function ganttGroup() {
+  const done = await groupIntoSummary(ganttPicked());
+  if (!done) return;
+  ganttSel.clear();
+  flashMoved([done.sum.id]);
+  renderGantt();
+  markGanttSel();
+}
+async function ganttOutdent() {
+  const moved = await outdentItems(ganttPicked());
+  if (!moved) return;
+  renderGantt();
+  markGanttSel();
 }
 
 async function bulkDelete() {
@@ -4629,6 +4916,9 @@ function wireBulk() {
   document.getElementById('bulk-value').addEventListener('keydown', (e) => { if (e.key === 'Enter') applyBulk(); });
   document.getElementById('bulk-apply').onclick = applyBulk;
   document.getElementById('bulk-delete').onclick = bulkDelete;
+  document.getElementById('bulk-group').onclick = bulkGroup;
+  document.getElementById('bulk-indent').onclick = bulkIndent;
+  document.getElementById('bulk-outdent').onclick = bulkOutdent;
   document.getElementById('bulk-clear').onclick = () => selectAllShown(false);
 }
 
@@ -4804,7 +5094,7 @@ function startFill(e) {
   addEventListener('pointercancel', up);
 }
 
-// Give the cell's value to each target, as one change: roll-up clashes and change control are
+// Give the cell's value to each target, as one change: milestone clashes and change control are
 // asked about as for any edit, and anything that can't take it (rolling up to itself, a
 // circular dependency) is skipped.
 async function fillCopy(src, targets) {
@@ -4813,7 +5103,7 @@ async function fillCopy(src, targets) {
     switch (key) {
       case 'stream': return { stream_id: m0.stream_id };
       case 'deps': return { deps: m0.deps.filter(d => d !== m.id) };
-      case 'parent': return m0.parent === m.id ? null : { parent: m0.parent };
+      case 'summary_id': return m0.summary_id === m.id ? null : { summary_id: m0.summary_id };
       default: return { [key]: m0[key] ?? '' };
     }
   };
@@ -4945,7 +5235,7 @@ function showQuick(m, e) {
   hideTip();
   if (quickDirty() && quickId !== m.id && !confirm(`Discard your changes to ${itemLabel(itemById(quickId))}?`)) return;
   quickId = m.id;
-  quickDraft = { status: m.status, type: m.type, start: m.start || m.end, end: m.end || m.start };
+  quickDraft = { status: m.status, type: m.type, start: m.start || m.end, end: m.end || m.start, summary_id: m.summary_id || '' };
   quickMsg = '';
   renderQuick();
   const el = document.getElementById('quick');
@@ -4981,17 +5271,18 @@ function hideQuick() {
 function quickDirty() {
   const m = itemById(quickId), d = quickDraft;
   if (!m || !d) return false;
-  const task = d.type === 'task';
-  return d.status !== m.status || d.type !== m.type || d.end !== m.end || (task && d.start !== m.start);
+  const task = isRanged(d.type);
+  return d.status !== m.status || d.type !== m.type || d.end !== m.end || (task && d.start !== m.start) || d.summary_id !== (m.summary_id || '');
 }
 
-// Items that would move with this one (explicit dependencies, followed transitively).
+// Items that would move with this one (dependencies, followed transitively; milestones don't move
+// on their own, as in cascadeShift).
 function dependentCount(id) {
   const seen = new Set([id]);
   const queue = [id];
   while (queue.length) {
     const cur = queue.shift();
-    for (const m of state.items) if (m.deps.includes(cur) && !seen.has(m.id)) { seen.add(m.id); queue.push(m.id); }
+    for (const m of state.items) if (isTask(m) && m.deps.includes(cur) && !seen.has(m.id)) { seen.add(m.id); queue.push(m.id); }
   }
   return seen.size - 1;
 }
@@ -5004,10 +5295,11 @@ const ragButtons = (current, attrs = '') => STATUSES.map((st, i) => `
 function renderQuick() {
   const m = itemById(quickId), d = quickDraft;
   if (!m || !d) return hideQuick();
-  const task = d.type === 'task';
+  const task = d.type === 'task' || d.type === 'summary';
+  const kids = isSummary(m) && d.type === 'summary' ? descendantsOf(m.id).filter(x => !isSummary(x)).length : 0;
   const n = reportsFor(m.id).length;
   const deps = dependentCount(m.id);
-  const rollsTo = m.parent && itemById(m.parent);
+  const gates = state.items.filter(x => !isTask(x) && x.deps.includes(m.id)).sort(cmpRef); // milestones waiting on it
   document.getElementById('quick').innerHTML = `
     <form class="q-form" novalidate>
     <div class="q-head">
@@ -5016,7 +5308,8 @@ function renderQuick() {
       <button type="button" class="dlg-close" data-act="cancel" title="Close without saving (Esc)">✕</button>
     </div>
     <div class="q-label">RAG</div>
-    <div class="rag-pick">${ragButtons(d.status)}</div>
+    <div class="rag-pick${kids ? ' q-locked' : ''}">${ragButtons(d.status)}</div>
+    ${kids ? `<p class="q-note">A summary of ${count(kids, T.item, T.items)}: its RAG is the worst of theirs and its dates run from the first start to the last end. Moving its dates moves them all.</p>` : ''}
     <div class="q-row">
       <div>
         <div class="q-label">Type</div>
@@ -5029,9 +5322,10 @@ function renderQuick() {
           : `<label>Date<input type="date" name="end" value="${d.end}" /></label>`}
       </div>
     </div>
+    <label class="q-parent"><span class="q-label">Parent</span><select name="summary_id" title="The summary it sits under">${summaryOptions(m, d.summary_id)}</select></label>
     ${itemLinks(m).length ? `<div class="q-links">${itemLinks(m).map(([k, u]) => `<span>${k}: ${linkOut(u)}</span>`).join('')}</div>` : ''}
     ${isTopLevel(m) ? `<p class="q-note q-tl">⚠ Top level ${escAttr(T.milestone)} — under change control. Saving a new date asks for confirmation.</p>` : ''}
-    ${rollsTo ? `<p class="q-note">Rolls up to ${escAttr(fullLabel(rollsTo))} (${fmtNice(rollsTo.end)}). Ending after it asks whether to move it or flag the clash.</p>` : ''}
+    ${gates.length ? `<p class="q-note">${escAttr(gates.map(g => `${fullLabel(g)} (${fmtNice(g.end)})`).join(', '))} ${gates.length > 1 ? 'depend' : 'depends'} on it. Ending after ${gates.length > 1 ? 'one' : 'it'} asks whether to move it or flag the clash.</p>` : ''}
     ${deps ? `<p class="q-note">Moving the ${task ? 'end ' : ''}date moves ${deps} dependent ${escAttr(deps > 1 ? T.items : T.item)} by the same amount.</p>` : ''}
     ${floatRows(m).map(([crit, text]) => `<p class="q-note${crit ? ' q-crit' : ''}">${escAttr(text)}</p>`).join('')}
     <p class="q-msg">${escAttr(quickMsg)}</p>
@@ -5056,7 +5350,7 @@ function refreshQuickSave() {
   const el = document.getElementById('quick'), d = quickDraft;
   if (!d || el.hidden && !quickId) return;
   const okDate = (v) => parseDate(v) && +v.slice(0, 4) >= 1900;
-  const valid = okDate(d.end) && (d.type !== 'task' || okDate(d.start));
+  const valid = okDate(d.end) && (!isRanged(d.type) || okDate(d.start));
   const dirty = quickDirty();
   el.querySelector('[type=submit]').disabled = !(dirty && valid);
   el.querySelector('.q-unsaved').textContent = dirty ? (valid ? 'Unsaved changes' : 'Enter a valid date') : '';
@@ -5067,6 +5361,7 @@ function setRag(m, st) {
   if (m.status === st) return false;
   const snap = snapshotData();
   m.status = st;
+  rollUpSummaries(); // its summaries' RAG follows
   offerUndo(snap, `${itemLabel(m)} RAG is now ${st}`);
   saveData(`${itemLabel(m)} RAG is now ${st}`);
   return true;
@@ -5087,7 +5382,7 @@ function onQuickClick(e) {
   if (type) {
     if (type.dataset.type === d.type) return;
     d.type = type.dataset.type;
-    if (d.type === 'task' && d.start > d.end) d.start = d.end; // the milestone date moved before the old start
+    if (isRanged(d.type) && d.start > d.end) d.start = d.end; // the milestone date moved before the old start
     quickMsg = '';
     renderQuick();
     document.querySelector(`#quick [data-type="${d.type}"]`)?.focus();
@@ -5107,10 +5402,11 @@ function onQuickClick(e) {
 
 function onQuickDateInput(e) {
   const d = quickDraft, t = e.target;
+  if (d && t.name === 'summary_id') { d.summary_id = t.value; quickMsg = ''; return refreshQuickSave(); }
   if (!d || !['start', 'end'].includes(t.name)) return;
   d[t.name] = t.value;
   // A milestone's single date moves the whole item, so a task keeps its length if it comes back.
-  if (d.type !== 'task' && t.name === 'end') {
+  if (!isRanged(d.type) && t.name === 'end') {
     const m = itemById(quickId);
     if (m && parseDate(t.value) && parseDate(m.end) && parseDate(m.start)) d.start = addDays(m.start, daysBetween(m.end, t.value));
   }
@@ -5123,7 +5419,7 @@ async function onQuickDateSubmit(e) {
   e.preventDefault();
   const m = itemById(quickId), d = quickDraft;
   if (!m || !d || document.querySelector('#quick [type=submit]').disabled) return;
-  const task = d.type === 'task';
+  const task = isRanged(d.type);
   if (task && d.end < d.start) {
     quickMsg = 'The end date is before the start date.';
     return renderQuick();
@@ -5131,8 +5427,10 @@ async function onQuickDateSubmit(e) {
   const snap = snapshotData();
   const msgs = [];
   const changes = { type: d.type, end: d.end, start: task ? d.start : d.end };
+  const reparent = d.summary_id !== (m.summary_id || '');
+  if (reparent) changes.summary_id = d.summary_id;
   let res = { moved: [] };
-  if (changes.type !== m.type || changes.end !== m.end || changes.start !== m.start) {
+  if (reparent || changes.type !== m.type || changes.end !== m.end || changes.start !== m.start) {
     const typeChanged = changes.type !== m.type;
     res = await guardChange(() => updateItem(m, changes));
     if (!res) return; // the panel stays open with the change in it
@@ -5141,9 +5439,10 @@ async function onQuickDateSubmit(e) {
       return renderQuick();
     }
     if (typeChanged) msgs.push(`now ${withArticle(task ? T.task : T.milestone)}`);
-    msgs.push(task ? `${fmtShort(m.start)} – ${fmtNice(m.end)}` : fmtNice(m.end));
+    if (reparent) msgs.push(m.summary_id ? `under ${fullLabel(itemById(m.summary_id))}` : 'no longer under a summary');
+    if (typeChanged || changes.end !== m.end || changes.start !== m.start || !reparent) msgs.push(task ? `${fmtShort(m.start)} – ${fmtNice(m.end)}` : fmtNice(m.end));
   }
-  if (d.status !== m.status) { m.status = d.status; msgs.unshift(`RAG ${d.status}`); }
+  if (d.status !== m.status) { m.status = d.status; rollUpSummaries(); msgs.unshift(`RAG ${d.status}`); }
   hideQuick();
   if (res.moved.length) flashMoved([m.id, ...res.moved]);
   growRangeTo([m.id, ...res.moved]);
@@ -5578,8 +5877,7 @@ function openReportDialog({ report = null, itemId = '' } = {}) {
   if (rpItemId) focusText(f.exec_summary); else f.item_id.focus();
 }
 
-// Everything that leads up to a milestone, for the report on it: the items that roll up to it and
-// the ones it depends on, followed all the way back (the chain the Gantt chart lights up when the
+// Everything that leads up to a milestone, for the report on it: the items it depends on, followed all the way back (the chain the Gantt chart lights up when the
 // milestone is hovered). Each with its RAG, dates and owner, in date order, and how the direct
 // ones are linked. Nothing when the chain is empty.
 function rollupListHtml(m) {
@@ -5588,7 +5886,7 @@ function rollupListHtml(m) {
     .sort((a, b) => a.end.localeCompare(b.end) || a.start.localeCompare(b.start) || cmpRef(a, b));
   if (!up.length) return '';
   const when = (k) => (isTask(k) ? `${fmtShort(k.start)} – ${fmtShort(k.end)}` : fmtShort(k.end));
-  const how = (k) => (k.parent === m.id ? 'rolls up to it' : m.deps.includes(k.id) ? 'it depends on this' : '');
+  const how = (k) => (m.deps.includes(k.id) ? 'it depends on this' : '');
   return `<div class="rp-rollup"><div class="rp-rollup-head">Leads up to it <span class="rp-rollup-n">${up.length}</span></div>
     <ul class="rp-rollup-list">${up.map(k => `<li>${statusPill(k.status)}<span class="rp-rollup-title">${k.ref ? `<b>${escAttr(k.ref)}</b> ` : ''}${escAttr(k.title)}</span>
       <small>${escAttr(typeName(k))} · ${when(k)}${k.owner ? ` · ${escAttr(k.owner)}` : ''}</small>${how(k) ? `<em class="rp-rollup-how">${how(k)}</em>` : ''}</li>`).join('')}</ul></div>`;
@@ -5770,6 +6068,7 @@ async function submitReport(e) {
   document.getElementById('report-dialog').close();
   if (syncStatus) {
     m.status = v.status;
+    rollUpSummaries();
     saveData(`${itemLabel(m)} RAG is now ${v.status}`);
   }
   rerenderCurrentView();
@@ -6537,6 +6836,7 @@ function savePane() {
     const m = itemById(r.item_id);
     if (sync) {
       m.status = v.status;
+      rollUpSummaries();
       saveData(`${itemLabel(m)} RAG is now ${v.status}`);
     }
     saveReports('Report updated');
@@ -6816,14 +7116,14 @@ function wireReports() {
 // Downloads the items currently listed on the Items tab (filters and sort applied), in the
 // milestones.csv columns except that links name items by ref, as Import expects, so the file
 // loads straight back in (into this workspace or another). An item without a ref is named #id.
-const EXPORT_COLUMNS = COLUMNS.map(c => (c === 'parent' ? 'rolls_up_to' : c === 'stream_id' ? 'stream' : c)); // streams by name, for people
+const EXPORT_COLUMNS = COLUMNS.map(c => (c === 'stream_id' ? 'stream' : c === 'summary_id' ? 'parent' : c)); // streams by name, for people
 function itemsExportCSV(items) {
   const byId = new Map(state.items.map(m => [m.id, m]));
   const name = (id) => { const x = byId.get(id); return x?.ref || `#${id}`; };
   const lines = [EXPORT_COLUMNS.join(',')];
   for (const m of items) {
     lines.push([m.id, m.workspace_id, m.ref, m.title, m.type, m.description, streamName(m.stream_id), m.substream, m.owner, m.start, m.end,
-      m.status, m.parent ? name(m.parent) : '', m.deps.map(name).join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url, m.key_results, m.metric_measures].map(csvEscape).join(','));
+      m.status, m.deps.map(name).join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url, m.key_results, m.metric_measures, m.summary_id ? name(m.summary_id) : ''].map(csvEscape).join(','));
   }
   return lines.join('\n') + '\n';
 }
@@ -6863,15 +7163,15 @@ function downloadReportsCSV() {
 // pasted from a spreadsheet. Each column is matched to a field by its heading (and can be
 // changed), dates are read in whatever format they're written, and a preview shows what will be
 // added, updated, deleted or skipped before anything is saved. Blank cells leave an existing
-// item's value alone. Links (rolls up to, depends on) name an item by its ref.
+// item's value alone. Links (parent, depends on, needed by) name an item by its ref.
 
-const IMPORT_FIELDS = ['ref', 'title', 'type', 'description', 'stream', 'substream', 'owner', 'start', 'end', 'status', 'parent', 'deps',
+const IMPORT_FIELDS = ['ref', 'title', 'type', 'description', 'stream', 'substream', 'owner', 'start', 'end', 'status', 'parent', 'summary', 'deps',
   'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url', 'key_results', 'metric_measures', 'top_level', 'id'];
 const IMPORT_DATES = ['start', 'end', 'baseline_start', 'baseline_end'];
 const importFieldLabel = (k) => ({
   ref: 'Ref', title: 'Title', type: `Type (${T.top}, ${T.milestone} or ${T.task})`, description: 'Description', stream: 'Stream',
   substream: 'Sub-stream', owner: 'Owner', start: 'Start date', end: `End date / ${T.milestone} date`, status: 'RAG',
-  parent: 'Rolls up to (ref)', deps: 'Depends on (refs)',
+  parent: `Needed by (${T.milestone} ref)`, summary: 'Parent summary (ref)', deps: 'Depends on (refs)',
   baseline_start: 'Baseline start', baseline_end: `Baseline end / ${T.milestone} baseline date`, gitlab_url: 'GitLab URL', use_case_url: 'Use case URL', key_results: 'Key results', metric_measures: 'Metric measures',
   top_level: `Top level ${T.milestone} (yes or no)`, id: 'ID (used to match links)',
 }[k]);
@@ -6889,7 +7189,8 @@ const IMPORT_ALIASES = {
   end: ['end', 'enddate', 'date', 'due', 'duedate', 'finish', 'finishdate', 'deadline', 'target', 'targetdate', 'to', 'plannedend',
     'plannedfinish', 'forecastend', 'forecastfinish', 'completiondate', 'milestonedate', 'deliverydate'],
   status: ['rag', 'status', 'ragstatus', 'health', 'rating'],
-  parent: ['parent', 'parentref', 'parentid', 'rollsupto', 'rollup'],
+  parent: ['neededby', 'neededfor', 'deliversto', 'rollsupto', 'rollup'], // older downloads' rolls_up_to: the milestone depends on it
+  summary: ['parent', 'parentref', 'parentid', 'parenttask', 'undersummary', 'summaryref', 'summaryid', 'summarytask', 'phase'],
   deps: ['dependson', 'dependencies', 'dependency', 'deps', 'predecessors', 'predecessor'],
   baseline_start: ['baselinestart', 'baselinestartdate', 'baselinebegin'],
   baseline_end: ['baselineend', 'baselineenddate', 'baselinefinish', 'baselinedate', 'baselinedue'],
@@ -7051,8 +7352,8 @@ function planImport() {
     if (start && end && end < start) { [start, end] = [end, start]; row.notes.push('The end date was before the start date, so they were swapped'); }
     if (!type) type = start && end ? (start < end ? 'task' : 'milestone') : t ? t.type : 'milestone';
     // A top level column (yes or no) marks a milestone as under change control, or takes it out.
-    if (cell('top_level') && type !== 'task' && !(cell('type') && type === 'top')) type = readYes(cell('top_level')) ? 'top' : 'milestone';
-    if (type !== 'task') start = end = end || start || t?.end || '';
+    if (cell('top_level') && !isRanged(type) && !(cell('type') && type === 'top')) type = readYes(cell('top_level')) ? 'top' : 'milestone';
+    if (!isRanged(type)) start = end = end || start || t?.end || '';
     else {
       start ||= t?.start || end;
       end ||= t?.end || start;
@@ -7073,7 +7374,7 @@ function planImport() {
     }
     if (base.baseline_start || base.baseline_end) {
       let bs = base.baseline_start, be = base.baseline_end;
-      if (type !== 'task') bs = be = be || bs;
+      if (!isRanged(type)) bs = be = be || bs;
       else {
         if (bs && be && be < bs) { [bs, be] = [be, bs]; row.notes.push('The baseline end was before the baseline start, so they were swapped'); }
         bs ||= t?.baseline_start || be;
@@ -7095,6 +7396,7 @@ function planImport() {
     if (!t && !f.stream) f.stream = 'General';
     if (t && f.stream && f.stream.toLowerCase() === streamName(t.stream_id).toLowerCase()) delete f.stream;
     if (has('parent') && cell('parent')) row.links = { ...row.links, parent: cell('parent') };
+    if (has('summary') && cell('summary')) row.links = { ...row.links, summary: cell('summary') };
     if (has('deps') && cell('deps')) row.links = { ...row.links, deps: readLinks(cell('deps')) };
     row.fileId = cell('id');
     if (t) for (const k of Object.keys(f)) if (f[k] === t[k]) delete f[k];
@@ -7116,7 +7418,11 @@ function planImport() {
     if (!r.links) continue;
     if (r.links.parent) {
       r.parent = resolve(r.links.parent);
-      if (!r.parent) r.notes.push(`Rolls up to “${r.links.parent}”, which isn't in the file or this workspace`);
+      if (!r.parent) r.notes.push(`Needed by “${r.links.parent}”, which isn't in the file or this workspace`);
+    }
+    if (r.links.summary) {
+      r.summary = resolve(r.links.summary);
+      if (!r.summary) r.notes.push(`Parent “${r.links.summary}”, which isn't in the file or this workspace`);
     }
     if (r.links.deps) {
       r.deps = r.links.deps.map(tok => [tok, resolve(tok)]);
@@ -7130,7 +7436,7 @@ function planImport() {
   for (const r of live) {
     if (r.action !== 'update' || Object.keys(r.fields).length) continue;
     const t = r.target;
-    const parentSame = !r.links?.parent || (r.parent && idOf(r.parent) === t.parent);
+    const parentSame = (!r.links?.parent || (r.parent && !!itemById(idOf(r.parent))?.deps.includes(t.id))) && (!r.links?.summary || (r.summary && idOf(r.summary) === t.summary_id));
     const ids = (r.deps || []).map(idOf);
     const depsSame = !r.links?.deps || (ids.every(Boolean) && new Set(ids).size === t.deps.length && ids.every(id => t.deps.includes(id)));
     if (parentSame && depsSame) r.action = 'same';
@@ -7157,7 +7463,7 @@ async function applyImport() {
       if (!m) {
         m = {
           id: nextId(), workspace_id: state.workspaceId, type: 'milestone', ref: '', title: '', description: '', key_results: '', metric_measures: '', stream_id: '',
-          substream: '', owner: '', start: '', end: '', status: DEFAULT_STATUS, parent: '', deps: [],
+          substream: '', owner: '', start: '', end: '', status: DEFAULT_STATUS, deps: [], summary_id: '',
         };
         state.items.push(m);
         added++;
@@ -7171,11 +7477,17 @@ async function applyImport() {
     for (const r of plan.rows) {
       const m = itemOf.get(r);
       if (!m) continue;
-      const parent = target(r.parent);
-      if (parent && parent !== m) {
-        const before = m.parent;
-        m.parent = parent.id;
-        if (hasCycle()) { m.parent = before; dropped++; }
+      const needs = target(r.parent); // "needed by": that milestone depends on this
+      if (needs && needs !== m && !needs.deps.includes(m.id)) {
+        needs.deps.push(m.id);
+        if (hasCycle()) { needs.deps.pop(); dropped++; }
+      }
+      const sum = target(r.summary);
+      if (sum && sum !== m) {
+        const before = [m.summary_id, sum.type];
+        m.summary_id = sum.id;
+        sum.type = 'summary'; // what has items under it is a summary, as in MS Project
+        if (summaryLoop(m)) { [m.summary_id, sum.type] = before; dropped++; }
       }
       if (r.links?.deps) m.deps = []; // the file's list replaces the item's
       for (const d of (r.deps || []).map(target)) {
@@ -7184,6 +7496,7 @@ async function applyImport() {
         if (hasCycle()) { m.deps.pop(); dropped++; }
       }
     }
+    rollUpSummaries();
     return true;
   });
   if (!ok) return; // the import dialog stays open
@@ -7296,7 +7609,7 @@ function renderImport() {
   };
   // A link points at a row of the file or at an item already in the workspace.
   const linkName = (x) => (x.line ? x.fields.ref || x.target?.ref || `row ${x.line}` : itemLabel(x));
-  const links = (r) => [r.parent && `rolls up to ${linkName(r.parent)}`,
+  const links = (r) => [r.summary && `under ${linkName(r.summary)}`, r.parent && `needed by ${linkName(r.parent)}`,
     r.deps?.length && `after ${r.deps.map(linkName).join(', ')}`].filter(Boolean).join(' · ');
   document.getElementById('im-preview').innerHTML = plan.rows.map(r => `<tr class="${r.action}"><td>${r.line}</td>
       <td><span class="im-act ${r.action === 'same' ? 'skip' : r.action}">${actLabel[r.action]}</span></td>
@@ -7416,6 +7729,7 @@ async function switchWorkspace(id, view) {
   if (id !== state.workspaceId) {
     if (!leavePaneEdit()) return (document.getElementById('workspace-select').value = state.workspaceId);
     hideQuick();
+    clearGanttSel();
     syncEditorToState(); // table edits belong to the workspace being left
     document.getElementById('editor-body').innerHTML = '';
     await flushSave();
@@ -7914,7 +8228,7 @@ async function clearWorkspaceHistory(all = false) {
   const p = pgEditing;
   if (!p && !all) return;
   if (all) {
-    const typed = prompt(`Clear the history of every workspace?\n\nThe whole Date log is emptied and starts again from every ${T.item}’s dates now, and What changed will compare from today, for all ${count(state.workspaces.length, 'workspace', 'workspaces')}. Nothing else changes. The files as they were are kept in backups/ on the server.\n\nType CLEAR to go ahead.`);
+    const typed = await askText(`Clear the history of every workspace?\n\nThe whole Date log is emptied and starts again from every ${T.item}’s dates now, and What changed will compare from today, for all ${count(state.workspaces.length, 'workspace', 'workspaces')}. Nothing else changes. The files as they were are kept in backups/ on the server.\n\nType CLEAR to go ahead.`, { label: 'Type CLEAR', ok: 'Clear history' });
     if ((typed || '').trim().toUpperCase() !== 'CLEAR') return;
   } else if (!confirm(`Clear the history of ${p.name}?\n\nIts Date log is emptied and starts again from its ${T.items}’ dates now, and What changed will compare from today. Nothing else changes, and other workspaces keep their history.\n\nThe files as they were are kept in backups/ on the server.`)) return;
   flushSave();
@@ -8081,7 +8395,7 @@ function wireWorkspaces() {
 // It asks for the word RESTORE, as it replaces what everyone sees; every open page then reloads.
 let restoring = false;
 async function restoreBackup(file) {
-  const typed = prompt(`Restore ${file.name}?\n\nEvery workspace’s data, the Date log, change history, attached files and the title and logo go back to how they were in this backup, for everyone using the app. Anything changed since is replaced. The data as it is now is saved in backups/ on the server first, so this can be undone by restoring that.\n\nType RESTORE to go ahead.`);
+  const typed = await askText(`Restore ${file.name}?\n\nEvery workspace’s data, the Date log, change history, attached files and the title and logo go back to how they were in this backup, for everyone using the app. Anything changed since is replaced. The data as it is now is saved in backups/ on the server first, so this can be undone by restoring that.\n\nType RESTORE to go ahead.`, { label: 'Type RESTORE', ok: 'Restore' });
   if ((typed || '').trim().toUpperCase() !== 'RESTORE') return;
   const err = document.getElementById('pg-error');
   err.textContent = '';
@@ -10751,7 +11065,7 @@ function glValue(f, v) {
   if (!v) return '(blank)';
   if (GL_DATES.includes(f) && parseDate(v)) return fmtNice(v);
   if (f === 'stream_id') return streamName(v) || v;
-  if (f === 'parent') return itemById(v)?.ref || v;
+  if (f === 'parent' || f === 'summary_id') return (itemById(v) && itemLabel(itemById(v))) || v;
   if (f === 'depends_on') return v.split(/[;,\s]+/).filter(Boolean).map(id => itemById(id)?.ref || id).join(', ');
   if (f === 'type') return typeLabel(v);
   return v.length > 60 ? v.slice(0, 60) + '…' : v;
@@ -13720,15 +14034,13 @@ function wireEvents() {
   document.getElementById('toggle-freezes').onchange = (e) => { state.showFreezes = e.target.checked; renderGantt(); };
   document.getElementById('edit-freezes').onclick = () => { closeMenus(); openFreezeDialog(); };
   document.getElementById('toggle-deps').onchange = (e) => { state.showDeps = e.target.checked; saveAppPrefs({ showDeps: state.showDeps }); renderGantt(); };
-  document.getElementById('toggle-rollups').onchange = (e) => { state.showRollups = e.target.checked; saveAppPrefs({ showRollups: state.showRollups }); renderGantt(); };
   document.getElementById('link-mode').onchange = (e) => { state.linkMode = e.target.value; saveAppPrefs({ linkMode: state.linkMode }); renderGantt(); };
   document.getElementById('toggle-baseline').onchange = (e) => { state.showBaseline = e.target.checked; saveAppPrefs({ showBaseline: state.showBaseline }); renderGantt(); };
   document.getElementById('toggle-critical').onchange = (e) => { state.showCritical = e.target.checked; saveAppPrefs({ showCritical: state.showCritical }); renderGantt(); };
   document.getElementById('fold-all').onclick = () => foldAllStreams(true);
   document.getElementById('unfold-all').onclick = () => foldAllStreams(false);
-  const foldSel = document.getElementById('fold-level');
-  foldSel.value = foldLevel();
-  foldSel.onchange = () => { saveAppPrefs({ foldLevel: foldSel.value }); renderGantt(); };
+  document.getElementById('collapse-summaries').onclick = () => collapseAllSummaries(true);
+  document.getElementById('expand-summaries').onclick = () => collapseAllSummaries(false);
   document.getElementById('baseline-set').onclick = () => setBaseline(true);
   document.getElementById('baseline-clear').onclick = () => setBaseline(false);
 
@@ -13762,9 +14074,9 @@ function wireEvents() {
     if (grip) setGanttColWidth(grip.dataset.grip, null);
   });
   gc.addEventListener('pointerdown', (e) => {
-    const g = e.button === 0 && !e.ctrlKey && e.target.closest('.gantt-item');
+    const g = e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.target.closest('.gantt-item');
     const m = g && itemById(g.dataset.id);
-    if (!m || collapsedStreams().has(m.stream_id)) return;
+    if (!m) return;
     e.preventDefault(); // no text selection while dragging
     drag = { m, g, mode: dragModeAt(g, m, e.clientX), x0: e.clientX, days: 0, active: false };
   });
@@ -13772,7 +14084,11 @@ function wireEvents() {
   document.addEventListener('pointerup', onDragEnd);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && drag?.active) { drag.days = 0; onDragEnd(); }
+    else if (e.key === 'Escape' && ganttSel.size && !quickId && !document.querySelector('dialog[open]') && isShown('gantt')) clearGanttSel();
   });
+  document.getElementById('gsel-group').onclick = ganttGroup;
+  document.getElementById('gsel-outdent').onclick = ganttOutdent;
+  document.getElementById('gsel-clear').onclick = clearGanttSel;
   gc.tabIndex = 0;
   gc.setAttribute('aria-label', 'Chart: use the arrow keys to move between items and Enter to update one');
   gc.addEventListener('keydown', ganttKeyNav);
@@ -13781,7 +14097,11 @@ function wireEvents() {
     if (dragSuppressClick) return;
     const stream = type === 'click' && e.target.closest('.stream-toggle');
     if (stream) return toggleStream(stream.dataset.stream);
+    const sum = type === 'click' && e.target.closest('.summary-toggle');
+    if (sum) return toggleSummary(sum.dataset.summary);
     const m = itemAt(e);
+    // ⌘, Ctrl or Shift: add it to the selection (Ctrl-click on a Mac arrives as a right-click)
+    if (m && (e.metaKey || e.ctrlKey || e.shiftKey)) { e.preventDefault(); hideQuick(); return toggleGanttSel(m.id); }
     if (m) showQuick(m, e);
   });
 
@@ -13803,8 +14123,8 @@ function wireEvents() {
   // A task can't end before it starts: an end left earlier than a newly chosen start moves up to it.
   form.elements.start.addEventListener('input', () => {
     const f = form.elements;
-    f.end.min = f.type.value === 'task' ? f.start.value : '';
-    if (f.type.value === 'task' && f.start.value && (!f.end.value || f.end.value < f.start.value)) f.end.value = f.start.value;
+    f.end.min = isRanged(f.type.value) ? f.start.value : '';
+    if (isRanged(f.type.value) && f.start.value && (!f.end.value || f.end.value < f.start.value)) f.end.value = f.start.value;
     showEdDuration();
   });
   form.elements.duration.addEventListener('input', () => applyEdDuration(false));
@@ -13825,11 +14145,6 @@ function wireEvents() {
   document.getElementById('ed-deps').addEventListener('deppick', (e) => {
     edDeps.push(e.detail); renderEdDeps(); document.getElementById('ed-adddep').focus();
   });
-  const edParent = (id) => { document.getElementById('edit-form').elements.parent.value = id; renderEdParent(); };
-  document.getElementById('ed-parent').addEventListener('click', (e) => {
-    if (e.target.closest('[data-edrm]')) { edParent(''); document.getElementById('ed-addparent').focus(); }
-  });
-  document.getElementById('ed-parent').addEventListener('deppick', (e) => edParent(e.detail));
 
   // editor table
   document.getElementById('btn-add').onclick = () => { syncEditorToState(); openEditDialog(null); };
@@ -13948,7 +14263,6 @@ async function loadConfig() {
   if (['all', 'hover', 'none'].includes(prefs.linkMode)) state.linkMode = prefs.linkMode;
   if (prefs.showBaseline === false) state.showBaseline = false;
   if (prefs.showDeps === false) state.showDeps = false;
-  if (prefs.showRollups === true) state.showRollups = true;
   if (prefs.showCritical === true) state.showCritical = true;
   wireEvents();
   await loadConfig();

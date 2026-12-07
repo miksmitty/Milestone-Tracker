@@ -16,10 +16,10 @@ CREATE TABLE workspace_hidden (workspace_id INTEGER NOT NULL REFERENCES workspac
 CREATE TABLE rag_options (workspace_id INTEGER NOT NULL REFERENCES workspaces, name TEXT NOT NULL, position INTEGER NOT NULL, color TEXT, description TEXT, get_to_green INTEGER NOT NULL, is_default INTEGER NOT NULL, PRIMARY KEY(workspace_id,name));
 CREATE TABLE streams (id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces, name TEXT NOT NULL, lead TEXT, trend TEXT, UNIQUE(workspace_id,id));
 CREATE UNIQUE INDEX ux_stream ON streams(workspace_id, lower(name));
-CREATE TABLE items (id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces, ref TEXT, title TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN('top','milestone','task')), description TEXT, stream_id INTEGER, substream TEXT, owner TEXT,
-  start_date TEXT CHECK(date(start_date)=start_date), end_date TEXT CHECK(date(end_date)=end_date), rag TEXT NOT NULL, parent_id INTEGER, baseline_start TEXT, baseline_end TEXT, gitlab_url TEXT, use_case_url TEXT, key_results TEXT, metric_measures TEXT,
-  UNIQUE(workspace_id,id), FOREIGN KEY(workspace_id,stream_id) REFERENCES streams(workspace_id,id), FOREIGN KEY(workspace_id,parent_id) REFERENCES items(workspace_id,id) DEFERRABLE INITIALLY DEFERRED,
-  FOREIGN KEY(workspace_id,rag) REFERENCES rag_options(workspace_id,name), CHECK(end_date>=start_date), CHECK(type='task' OR start_date=end_date));
+CREATE TABLE items (id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces, ref TEXT, title TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN('top','milestone','task','summary')), description TEXT, stream_id INTEGER, substream TEXT, owner TEXT,
+  start_date TEXT CHECK(date(start_date)=start_date), end_date TEXT CHECK(date(end_date)=end_date), rag TEXT NOT NULL, baseline_start TEXT, baseline_end TEXT, gitlab_url TEXT, use_case_url TEXT, key_results TEXT, metric_measures TEXT, summary_id INTEGER,
+  UNIQUE(workspace_id,id), FOREIGN KEY(workspace_id,stream_id) REFERENCES streams(workspace_id,id), FOREIGN KEY(workspace_id,summary_id) REFERENCES items(workspace_id,id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY(workspace_id,rag) REFERENCES rag_options(workspace_id,name), CHECK(end_date>=start_date), CHECK(type IN('task','summary') OR start_date=end_date));
 CREATE UNIQUE INDEX ux_item_ref ON items(workspace_id,ref) WHERE ref IS NOT NULL;
 CREATE TABLE item_dependencies (workspace_id INTEGER NOT NULL, item_id INTEGER NOT NULL, depends_on_id INTEGER NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(item_id,depends_on_id), CHECK(item_id<>depends_on_id),
   FOREIGN KEY(workspace_id,item_id) REFERENCES items(workspace_id,id), FOREIGN KEY(workspace_id,depends_on_id) REFERENCES items(workspace_id,id));
