@@ -2119,6 +2119,30 @@ function haloed(t) {
   return g;
 }
 
+// Packed rows remembered between redraws (item → row within its band), so the plan holds still while editing.
+const packedRows = new Map();
+// The order streams, sub-streams and rows were last drawn in. While the sort setting stays the same,
+// things already on the plan keep that order, so editing an item (its RAG, say, with rows sorted by
+// RAG) doesn't send it or its stream jumping elsewhere. Changing the sort, or reloading, sorts afresh.
+const heldOrder = { sort: '', rank: new Map() };
+function heldCmp(cmp, keyOf = (x) => x.id) {
+  const sort = JSON.stringify(ganttSort);
+  if (heldOrder.sort !== sort) { heldOrder.sort = sort; heldOrder.rank.clear(); }
+  return (a, b) => {
+    const ra = heldOrder.rank.get(keyOf(a)), rb = heldOrder.rank.get(keyOf(b));
+    return ra != null && rb != null ? ra - rb : cmp(a, b);
+  };
+}
+function holdOrder(streams) {
+  let n = 0;
+  for (const stream of streams) {
+    heldOrder.rank.set(`s:${stream.id}`, n++);
+    for (const sub of stream.subs) {
+      heldOrder.rank.set(`u:${stream.id}|${sub.name}`, n++);
+      for (const m of sub.items) heldOrder.rank.set(m.id, n++);
+    }
+  }
+}
 function layoutStreams(items, xOf, rm, minX, maxX, foldedIn = new Map()) {
   // Group by stream → sub-stream (first-appearance order), then pack each sub-stream into rows.
   const streams = [], streamMap = new Map();
@@ -2189,8 +2213,14 @@ function layoutStreams(items, xOf, rm, minX, maxX, foldedIn = new Map()) {
             m._side = 'left'; m._lx = leftX; left = leftX - labelW; right = itemR;
           }
         }
-        let r = oneEach ? -1 : rowEnds.findIndex((end, i) => i >= bandStart && left - 10 > end);
+        // packed: an item keeps the row it had last time while it still fits there, so an edit
+        // (a status, a title, a date) doesn't reshuffle everything after it
+        const fits = (i) => i >= bandStart && i < rowEnds.length && left - 10 > rowEnds[i];
+        const key = `${stream.id}|${sub.name}|${block}|${m.id}`;
+        const prev = packedRows.get(key);
+        let r = oneEach ? -1 : prev != null && fits(bandStart + prev) ? bandStart + prev : rowEnds.findIndex((_, i) => fits(i));
         if (r < 0) { r = rowEnds.length; rowEnds.push(right); } else rowEnds[r] = right;
+        if (!oneEach) packedRows.set(key, r - bandStart);
         streams.maxRight = Math.max(streams.maxRight, right);
         m._row = r;
       }
@@ -2202,6 +2232,7 @@ function layoutStreams(items, xOf, rm, minX, maxX, foldedIn = new Map()) {
     // a stream name on several lines needs the room: the last sub-stream takes up the slack
     if (stream.h < nameH) { stream.subs.at(-1).h += nameH - stream.h; stream.h = nameH; }
   }
+  holdOrder(streams);
   return streams;
 }
 
@@ -2258,7 +2289,7 @@ function outlineOrder(list, oneEach) {
     if (m.summary_id && inSub.has(m.summary_id) && m.summary_id !== m.id) (kids.get(m.summary_id) || kids.set(m.summary_id, []).get(m.summary_id)).push(m);
     else top.push(m);
   }
-  const cmp = oneEach ? ganttItemOrder : (a, b) => a._s - b._s || a._e - b._e;
+  const cmp = oneEach ? heldCmp(ganttItemOrder) : (a, b) => a._s - b._s || a._e - b._e; // packed rows go by date
   const out = [], seen = new Set();
   const level = (items, key) => {
     items = items.filter(m => !seen.has(m.id));
@@ -3091,8 +3122,8 @@ function sortStreams(streams) {
   const cmp = (a, b) => (by === 'name'
     ? (!a.name) - (!b.name) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
     : key(a) - key(b));
-  streams.sort(cmp);
-  for (const stream of streams) stream.subs.sort(cmp);
+  streams.sort(heldCmp(cmp, (s) => `s:${s.id}`));
+  for (const stream of streams) stream.subs.sort(heldCmp(cmp, (u) => `u:${stream.id}|${u.name}`));
 }
 
 // Items one per row: by the chosen field (blanks last), then by date.
@@ -3273,7 +3304,7 @@ function filterStreamPick() {
 function wireGanttFilters() {
   Object.assign(ganttSort, loadAppPrefs().ganttSort || {});
   wireMenus();
-  const saveSort = () => { saveAppPrefs({ ganttSort: { ...ganttSort } }); renderGantt(); };
+  const saveSort = () => { saveAppPrefs({ ganttSort: { ...ganttSort } }); heldOrder.sort = ''; packedRows.clear(); renderGantt(); };
   document.getElementById('gf-q').addEventListener('input', (e) => { ganttFilter.q = e.target.value; renderGantt(); });
   const streamList = document.getElementById('gf-stream');
   streamList.addEventListener('change', () => {
