@@ -1145,6 +1145,7 @@ button.cm-quote:hover { background: var(--hover); }
 .sp-row[hidden] { display: none; }
 .sp-row .check { flex: 1; min-width: 0; padding: 4px 0; }
 .sp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-in { font-size: 11.5px; color: var(--muted); margin-left: 4px; }
 .sp-only {
   border: 0; background: none; padding: 2px 4px; font: inherit; font-size: 11.5px; font-weight: 600;
   color: var(--muted); cursor: pointer; visibility: hidden;

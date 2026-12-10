@@ -3001,7 +3001,18 @@ function syncGanttSticky() {
 // "packed" fits several items to a row by date, the other orders give each item its own row.
 // The sort is a per-browser preference.
 
-const ganttFilter = { q: '', streams: [], owner: '', type: '', rag: [], late: false, crit: false }; // streams: ids, none = all
+const ganttFilter = { q: '', streams: [], subs: [], owner: '', type: '', rag: [], late: false, crit: false }; // streams: ids, none = all
+// A sub-stream is named within its stream (two streams can each have a "Build"): kept as "streamId|name".
+const subKey = (streamId, sub) => `${streamId}|${sub || ''}`;
+const subOfKey = (k) => { const i = k.indexOf('|'); return { stream: k.slice(0, i), sub: k.slice(i + 1) }; };
+const subLabel = (k) => { const { stream, sub } = subOfKey(k); return `${streamName(stream) || '(deleted stream)'} › ${sub || '(no sub-stream)'}`; };
+// The sub-streams on offer follow the streams ticked (all of them when none is): unticking a
+// stream lets go of its sub-streams too.
+function pruneSubFilter(before = ganttFilter.streams) {
+  const f = ganttFilter;
+  const dropped = before.filter(id => !f.streams.includes(id));
+  f.subs = f.subs.filter(k => !dropped.includes(subOfKey(k).stream) && (!f.streams.length || f.streams.includes(subOfKey(k).stream)));
+}
 const GANTT_SORT_DEFAULT = { streams: 'name', rows: 'packed', dir: 1 }; // streams A–Z, items packed by date
 const ganttSort = { ...GANTT_SORT_DEFAULT };
 
@@ -3013,11 +3024,12 @@ const ganttViewType = (v) => GANTT_VIEWS[String(v || '').trim().toLowerCase()];
 const ganttDefaultType = (wsId = state.workspaceId) => ganttViewType(workspaceById(wsId)?.gantt_view) ?? ganttViewType(APP_CONFIG.ganttView) ?? '';
 const ganttTypeLabel = (t) => t === 'task' ? T.Tasks : t === 'top' ? T.Tops : t === 'milestone' ? T.Milestones : 'All';
 
-const ganttFiltered = () => !!(ganttFilter.q.trim() || ganttFilter.streams.length || ganttFilter.owner || ganttFilter.type !== ganttDefaultType() || ganttFilter.rag.length || ganttFilter.late || ganttFilter.crit);
+const ganttFiltered = () => !!(ganttFilter.q.trim() || ganttFilter.streams.length || ganttFilter.subs.length || ganttFilter.owner || ganttFilter.type !== ganttDefaultType() || ganttFilter.rag.length || ganttFilter.late || ganttFilter.crit);
 
 function ganttMatches(m) {
   const f = ganttFilter, q = f.q.trim().toLowerCase();
   return (!f.streams.length || f.streams.includes(m.stream_id))
+    && (!f.subs.length || f.subs.includes(subKey(m.stream_id, m.substream)))
     && (!f.owner || m.owner === f.owner)
     && (!f.type || (f.type === 'task' ? isTask(m) : f.type === 'top' ? isTopLevel(m) : !isTask(m)))
     && (!f.rag.length || f.rag.includes(m.status))
@@ -3027,7 +3039,7 @@ function ganttMatches(m) {
 }
 
 function clearGanttFilters() {
-  Object.assign(ganttFilter, { q: '', streams: [], owner: '', type: ganttDefaultType(), rag: [], late: false, crit: false });
+  Object.assign(ganttFilter, { q: '', streams: [], subs: [], owner: '', type: ganttDefaultType(), rag: [], late: false, crit: false });
   document.getElementById('gf-stream-q').value = '';
 }
 
@@ -3129,6 +3141,32 @@ function renderGanttFilters() {
   document.getElementById('gf-stream-count').textContent = f.streams.length ? `${f.streams.length} of ${streamsHere.length}` : '';
   document.getElementById('gf-stream-none').disabled = !f.streams.length;
   filterStreamPick();
+  // sub-streams of the streams ticked (or of every stream), named with their stream when more
+  // than one stream is on offer
+  pruneSubFilter();
+  const offered = f.streams.length ? streamsHere.filter(l => f.streams.includes(l.id)) : streamsHere;
+  const subKeys = [];
+  for (const l of offered) {
+    const names = [...new Set(state.items.filter(m => m.stream_id === l.id).map(m => m.substream || ''))]
+      .sort((a, b) => (!a) - (!b) || a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+    if (names.length > 1 || names[0]) for (const n of names) subKeys.push(subKey(l.id, n));
+  }
+  for (const k of f.subs) if (!subKeys.includes(k)) subKeys.push(k); // keep a ticked one whose last item went
+  const withStream = offered.length > 1;
+  const subList = document.getElementById('gf-sub');
+  const subScroll = subList.scrollTop;
+  subList.innerHTML = subKeys.map(k => {
+    const { stream, sub } = subOfKey(k);
+    const name = sub || '(no sub-stream)';
+    const full = subLabel(k);
+    return `<div class="sp-row">
+      <label class="check" title="${escAttr(full)}"><input type="checkbox" value="${escAttr(k)}" ${f.subs.includes(k) ? 'checked' : ''} /><span class="sp-name">${escAttr(name)}${withStream ? ` <small class="sp-in">${escAttr(streamName(stream) || '')}</small>` : ''}</span></label>
+      <button type="button" class="sp-only" data-only="${escAttr(k)}" title="Show only this sub-stream">Only</button>
+    </div>`;
+  }).join('') || `<span class="pop-note">${f.streams.length ? 'The streams ticked have no sub-streams' : 'No sub-streams yet'}</span>`;
+  subList.scrollTop = subScroll;
+  document.getElementById('gf-sub-count').textContent = f.subs.length ? `${f.subs.length} of ${subKeys.length}` : '';
+  document.getElementById('gf-sub-none').disabled = !f.subs.length;
   fill('gf-owner', 'All owners', distinct('owner'), f.owner);
   const types = [['', 'All'], ['top', 'Top level'], ['milestone', T.Milestones], ['task', T.Tasks]];
   document.getElementById('gf-type').innerHTML = types.map(([v, label]) =>
@@ -3144,6 +3182,7 @@ function renderGanttFilters() {
 
   const chips = [
     f.streams.length && ['streams', f.streams.length > 1 ? 'Streams' : 'Stream', f.streams.map(id => streamName(id) || '(deleted stream)').join(', ')],
+    f.subs.length && ['subs', f.subs.length > 1 ? 'Sub-streams' : 'Sub-stream', f.subs.map(subLabel).join(', ')],
     f.owner && ['owner', 'Owner', f.owner],
     f.type !== ganttDefaultType() && ['type', 'Type', ganttTypeLabel(f.type)],
     f.rag.length && ['rag', 'RAG', f.rag.join(', ')],
@@ -3238,19 +3277,31 @@ function wireGanttFilters() {
   document.getElementById('gf-q').addEventListener('input', (e) => { ganttFilter.q = e.target.value; renderGantt(); });
   const streamList = document.getElementById('gf-stream');
   streamList.addEventListener('change', () => {
+    const before = ganttFilter.streams;
     ganttFilter.streams = [...streamList.querySelectorAll('input:checked')].map(c => c.value);
+    pruneSubFilter(before);
     renderGantt();
   });
   streamList.addEventListener('click', (e) => {
     const b = e.target.closest('[data-only]');
-    if (b) { ganttFilter.streams = [b.dataset.only]; renderGantt(); }
+    if (b) { const before = ganttFilter.streams; ganttFilter.streams = [b.dataset.only]; pruneSubFilter(before); renderGantt(); }
   });
+  const subList = document.getElementById('gf-sub');
+  subList.addEventListener('change', () => {
+    ganttFilter.subs = [...subList.querySelectorAll('input:checked')].map(c => c.value);
+    renderGantt();
+  });
+  subList.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-only]');
+    if (b) { ganttFilter.subs = [b.dataset.only]; renderGantt(); }
+  });
+  document.getElementById('gf-sub-none').addEventListener('click', () => { ganttFilter.subs = []; renderGantt(); });
   document.getElementById('gf-stream-q').addEventListener('input', filterStreamPick);
   document.getElementById('gf-stream-all').addEventListener('click', () => {
     ganttFilter.streams = [...streamList.querySelectorAll('input')].map(c => c.value);
     renderGantt();
   });
-  document.getElementById('gf-stream-none').addEventListener('click', () => { ganttFilter.streams = []; renderGantt(); });
+  document.getElementById('gf-stream-none').addEventListener('click', () => { const before = ganttFilter.streams; ganttFilter.streams = []; pruneSubFilter(before); renderGantt(); });
   document.getElementById('gf-owner').addEventListener('change', (e) => { ganttFilter.owner = e.target.value; renderGantt(); });
   document.getElementById('gf-type').addEventListener('click', (e) => {
     const b = e.target.closest('[data-type]');
@@ -3275,7 +3326,8 @@ function wireGanttFilters() {
     const k = e.target.closest('[data-unfilter]')?.dataset.unfilter;
     if (!k) return;
     if (k === 'all') clearGanttFilters();
-    else ganttFilter[k] = k === 'rag' || k === 'streams' ? [] : k === 'late' || k === 'crit' ? false : k === 'type' ? ganttDefaultType() : '';
+    else if (k === 'streams') { const before = ganttFilter.streams; ganttFilter.streams = []; pruneSubFilter(before); }
+    else ganttFilter[k] = k === 'rag' || k === 'streams' || k === 'subs' ? [] : k === 'late' || k === 'crit' ? false : k === 'type' ? ganttDefaultType() : '';
     renderGantt();
   });
   document.getElementById('gs-streams').addEventListener('change', (e) => { ganttSort.streams = e.target.value; saveSort(); });
@@ -7298,7 +7350,7 @@ function readType(v) {
   const s = v.trim().toLowerCase();
   if (!s) return '';
   if (/^summar(y|ies)( tasks?| rows?| bars?)?$/.test(s)) return 'summary';
-  if ([T.top, T.tops].some(w => w.toLowerCase() === s) || /^top ?level( milestones?)?$|^(key|major) milestones?$/.test(s)) return 'top';
+  if ([T.top, T.tops].some(w => w.toLowerCase() === s) || /^top( ?level)?( milestones?)?$|^(key|major) milestones?$/.test(s)) return 'top';
   if ([T.task, T.tasks].some(w => w.toLowerCase() === s) || /^(no|n|false)$/.test(s)) return 'task';
   if ([T.milestone, T.milestones].some(w => w.toLowerCase() === s) || /^(yes|y|true)$/.test(s)) return 'milestone';
   if (/^(t|tasks?|bars?|activit(y|ies)|phases?|work ?packages?|ranges?)$/.test(s)) return 'task';
@@ -7655,7 +7707,7 @@ function renderImport() {
   const actLabel = { add: 'Add', update: 'Update', same: 'No change', skip: 'Skip', delete: 'Delete' };
   const cellFor = (r, k) => {
     const v = k in r.fields ? r.fields[k] : r.target ? (k === 'stream' ? streamName(r.target.stream_id) : r.target[k]) : '';
-    const text = k === 'type' ? (v === 'task' ? T.Task : v ? T.Milestone : '') : IMPORT_DATES.includes(k) ? (v ? fmtNice(v) : '') : v;
+    const text = k === 'type' ? (v ? typeLabel(v) : '') : IMPORT_DATES.includes(k) ? (v ? fmtNice(v) : '') : v;
     return `<td class="${k === 'title' ? 'im-title' : ''} ${r.target && k in r.fields ? 'changed' : ''}">${escAttr(text)}</td>`;
   };
   // A link points at a row of the file or at an item already in the workspace.
@@ -13766,6 +13818,7 @@ function readHash() {
   const filter = {};
   for (const k of ['q', 'owner']) if (q.has(k)) filter[k] = q.get(k);
   if (q.has('stream')) filter.streamNames = q.getAll('stream'); // by name, for readable links; matched once the workspace is known
+  if (q.has('sub')) filter.subNames = q.getAll('sub').filter(v => v.includes('|')); // "stream name|sub-stream"
   if (TYPES.includes(q.get('type'))) filter.type = q.get('type');
   else if (q.get('type') === 'all') filter.type = '';
   if (q.get('rag')) filter.rag = q.get('rag').split(',').filter(Boolean);
@@ -13784,6 +13837,7 @@ function writeHash() {
     const f = ganttFilter, q = new URLSearchParams();
     if (f.q.trim()) q.set('q', f.q.trim());
     for (const id of f.streams) q.append('stream', streamName(id) || id);
+    for (const k of f.subs) { const { stream, sub } = subOfKey(k); q.append('sub', `${streamName(stream) || stream}|${sub}`); }
     if (f.owner) q.set('owner', f.owner);
     if (f.type !== ganttDefaultType()) q.set('type', f.type || 'all');
     if (f.rag.length) q.set('rag', f.rag.join(','));
@@ -13802,9 +13856,10 @@ function writeHash() {
 
 // A link's Gantt filters; its streams are named, and matched to this workspace's.
 function applyLinkFilter(linkFilter) {
-  const { streamNames = [], ...filter } = linkFilter || {};
+  const { streamNames = [], subNames = [], ...filter } = linkFilter || {};
   Object.assign(ganttFilter, filter);
   if (streamNames.length) ganttFilter.streams = streamNames.map(name => streamIdFor(state.workspaceId, name, false) || name);
+  if (subNames.length) ganttFilter.subs = subNames.map(v => { const { stream, sub } = subOfKey(v); return subKey(streamIdFor(state.workspaceId, stream, false) || stream, sub); });
 }
 
 // An address typed or pasted into this tab.
