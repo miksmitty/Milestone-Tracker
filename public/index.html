@@ -178,6 +178,15 @@
         <tfoot id="overview-foot"></tfoot>
       </table>
     </div>
+    <section id="twin-panel" class="twin-panel" hidden>
+      <h2>Twinned milestones <span id="twin-count" class="grid-count"></span></h2>
+      <div class="table-wrap">
+        <table class="ov-table twin-table">
+          <thead><tr><th>Master</th><th>RAG</th><th>Date</th><th>Twin</th><th>RAG</th><th>Date</th><th>Difference</th></tr></thead>
+          <tbody id="twin-body"></tbody>
+        </table>
+      </div>
+    </section>
     <div class="help" hidden><p>One row per workspace, in program number order. The weekly RAG, trend and summary come from its latest weekly update; a week-ending date in red means there’s no update for this week yet.</p>
       <p>The milestones overview counts milestones by status: done statuses are <i>Closed</i>, statuses that need a get to green plan are <i>Red/Amber</i>, the default status is <i>Not started</i> and the rest are <i>Green</i>. Click a count to see those milestones on the plan.</p>
       <p>Set the program number, area lead and trend in <b>Workspace settings</b>.</p></div>
@@ -468,7 +477,7 @@
             <label class="pop-field"><span>Owner</span><select id="gf-owner"></select></label>
             <div class="pop-field"><span>Type</span><div id="gf-type" class="pop-seg" role="group" aria-label="Type"></div></div>
             <div class="pop-field"><span>RAG</span><div id="gf-rag" class="rag-pick sm" role="group" aria-label="RAG"></div></div>
-            <div class="pop-field"><span>Show</span><div class="pop-seg pop-stack"><button type="button" id="gf-late" aria-pressed="false" title="Only items past their end date and not complete, or tasks that should have started">Only overdue or late starting</button><button type="button" id="gf-crit" aria-pressed="false" title="Only items with no float: any slip moves a top level milestone (or the plan's end)">Only the critical path</button></div></div>
+            <div class="pop-field"><span>Show</span><div class="pop-seg pop-stack"><button type="button" id="gf-late" aria-pressed="false" title="Only items past their end date and not complete, or tasks that should have started">Only overdue or late starting</button><button type="button" id="gf-twin" aria-pressed="false" hidden title="Only twins whose date differs from their master’s in another workspace">Only twins out of step</button><button type="button" id="gf-crit" aria-pressed="false" title="Only items with no float: any slip moves a top level milestone (or the plan's end)">Only the critical path</button></div></div>
             <button type="button" id="gf-clear" class="link-btn pop-reset" title="Show everything again, and clear the search" hidden>Clear all filters</button>
           </div>
         </div>
@@ -620,6 +629,9 @@
         <span class="legend-item"><i class="late-dot"></i> Overdue</span>
         <span class="legend-item"><i class="tl-ring"></i> <span data-term="Top">Top level milestone</span></span>
         <span class="legend-item"><i class="clash-flag"></i> Milestone clash (flagged)</span>
+        <span class="legend-item" id="legend-twin" hidden><i class="twin-dot">=</i> Twin, in step with its master</span>
+        <span class="legend-item" id="legend-twin-out" hidden><i class="twin-dot out">≠</i> Twin, out of step</span>
+        <span class="legend-item" id="legend-twin-master" hidden><i class="twin-dot">◇</i> Has twins in other workspaces</span>
       </span>
       <span id="g-last" class="g-last" hidden></span>
     </div>
@@ -641,6 +653,7 @@
       <div class="toolbar-actions">
         <button id="btn-add" class="btn btn-primary">+ Add <span data-term="item">item</span></button>
         <button id="btn-items-import" class="btn" title="Bring in a list from a CSV file or cells pasted from a spreadsheet">Import…</button>
+        <button id="btn-items-twin" class="btn" title="Add twins of milestones in another workspace: each stays yours to plan, and is flagged when its date no longer matches its master’s">Twin from…</button>
         <div class="tb-menu">
           <button type="button" class="btn btn-menu" data-menu="ex-items" aria-haspopup="true" aria-expanded="false">Export <svg class="tb-ico" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>
           <div id="ex-items" class="tb-pop tb-pop-right tb-pop-list" hidden>
@@ -752,6 +765,7 @@
         <label>RAG<select name="status"></select></label>
         <p id="ed-sum-note" class="span3 ed-sum-note" hidden></p>
         <label title="The summary it sits under, as in MS Project: a summary is a bar over its items, running from the first start to the last end.">Parent<select name="summary_id"></select></label>
+        <div class="span2 field" id="ed-twin" title="Twin this to a milestone in another workspace, its master. It stays yours to plan and move: it's only flagged when its date no longer matches the master's."><span class="field-label">Twin of</span><div class="ed-twin"><select name="twin_ws" aria-label="The master's workspace"></select><select name="twin_id" aria-label="The master"></select></div></div>
         <div class="span3 field"><span class="field-label">Depends on</span><div id="ed-deps" class="deps"></div></div>
         <label class="span3">GitLab URL<input name="gitlab_url" type="url" placeholder="https://gitlab.example.com/group/project" /></label>
         <label class="span3">Use case URL<input name="use_case_url" type="url" placeholder="https://…" /></label>
@@ -1093,6 +1107,28 @@
   </dialog>
 
   <!-- ============ CHANGE FREEZES DIALOG (company wide) ============ -->
+  <dialog id="twin-dialog" class="edit-dialog twin-dialog">
+    <form id="twin-form" novalidate>
+      <header class="dlg-head">
+        <span class="type-badge ms">Twins</span>
+        <h2>Twin from another workspace</h2>
+        <button type="button" id="tf-close" class="dlg-close" title="Close">✕</button>
+      </header>
+      <p class="cf-intro">Tick the milestones to twin. Each is added here with its master’s title and date and is yours to plan and move: nothing changes in the other workspace, and a twin is only flagged when its date no longer matches its master’s.</p>
+      <div class="form-grid">
+        <label class="span2">From<select name="ws"></select></label>
+        <label>Put them in stream<select name="stream_id"></select></label>
+      </div>
+      <div id="tf-list" class="tf-list"></div>
+      <p id="tf-error" class="dlg-error"></p>
+      <footer class="dlg-foot">
+        <span class="spacer"></span>
+        <button type="button" id="tf-cancel" class="btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Add twins</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="freeze-dialog" class="edit-dialog freeze-dialog">
     <form id="freeze-form" novalidate>
       <header class="dlg-head">

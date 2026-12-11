@@ -18,6 +18,7 @@ CREATE TABLE streams (id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL REFE
 CREATE UNIQUE INDEX ux_stream ON streams(workspace_id, lower(name));
 CREATE TABLE items (id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces, ref TEXT, title TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN('top','milestone','task','summary')), description TEXT, stream_id INTEGER, substream TEXT, owner TEXT,
   start_date TEXT CHECK(date(start_date)=start_date), end_date TEXT CHECK(date(end_date)=end_date), rag TEXT NOT NULL, baseline_start TEXT, baseline_end TEXT, gitlab_url TEXT, use_case_url TEXT, key_results TEXT, metric_measures TEXT, summary_id INTEGER,
+  twin_id INTEGER, -- a milestone's master in another workspace: no foreign key, so a deleted master leaves its twins flagged
   UNIQUE(workspace_id,id), FOREIGN KEY(workspace_id,stream_id) REFERENCES streams(workspace_id,id), FOREIGN KEY(workspace_id,summary_id) REFERENCES items(workspace_id,id) DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY(workspace_id,rag) REFERENCES rag_options(workspace_id,name), CHECK(end_date>=start_date), CHECK(type IN('task','summary') OR start_date=end_date));
 CREATE UNIQUE INDEX ux_item_ref ON items(workspace_id,ref) WHERE ref IS NOT NULL;

@@ -99,7 +99,7 @@ const GANTT_THEMES = {
   },
 };
 let G = GANTT_THEMES.light;
-const COLUMNS = ['id', 'workspace_id', 'ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'rag', 'depends_on', 'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url', 'key_results', 'metric_measures', 'summary_id'];
+const COLUMNS = ['id', 'workspace_id', 'ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'rag', 'depends_on', 'baseline_start', 'baseline_end', 'gitlab_url', 'use_case_url', 'key_results', 'metric_measures', 'summary_id', 'twin_id'];
 const MS_DAY = 86400000;
 
 const state = {
@@ -236,7 +236,7 @@ function toCSV(items) {
   const lines = [COLUMNS.join(',')];
   for (const m of items) {
     lines.push([m.id, m.workspace_id, m.ref, m.title, m.type, m.description, m.stream_id, m.substream, m.owner, m.start, m.end,
-      m.status, m.deps.join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url, m.key_results, m.metric_measures, m.summary_id].map(csvEscape).join(','));
+      m.status, m.deps.join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url, m.key_results, m.metric_measures, m.summary_id, m.twin_id || ''].map(csvEscape).join(','));
   }
   return lines.join('\n') + '\n';
 }
@@ -265,6 +265,7 @@ const HEADER_ALIASES = {
   key_results: ['keyresults', 'keyresult', 'krs'],
   metric_measures: ['metricmeasures', 'metricmeasure', 'metrics', 'measures'],
   summary_id: ['summaryid', 'undersummary', 'summarytask'],
+  twin_id: ['twinid', 'masterid'],
   top_level: ['toplevel'], // earlier files flagged top level milestones in their own column
 };
 
@@ -306,6 +307,7 @@ function rowsToItems(rows) {
       key_results: get(r, 'key_results'),
       metric_measures: get(r, 'metric_measures'),
       summary_id: get(r, 'summary_id'),
+      twin_id: get(r, 'twin_id'),
     };
   });
 
@@ -329,6 +331,9 @@ function rowsToItems(rows) {
   const progOf = new Map(items.map(m => [m.id, m.workspace_id]));
   for (const m of items) {
     m.deps = [...new Set(m.deps)].filter(d => progOf.get(d) === m.workspace_id && d !== m.id);
+    // A twin is a milestone whose master is in another workspace. A master that isn't in the file
+    // is kept: it shows as deleted until the twin is unlinked.
+    if (m.twin_id && (isTask(m) || m.twin_id === m.id || progOf.get(m.twin_id) === m.workspace_id)) m.twin_id = '';
   }
   // "Rolls up to" (from older files) was a task pointing at the milestone it delivers: that's now a
   // dependency of the milestone on it. One that would make a loop is dropped.
@@ -798,7 +803,7 @@ const versionsNow = () => Object.fromEntries(FILE_NAMES.map(f => [f, synced[f]?.
 // What was changed both here and by someone else. Theirs is showing; "Use mine" puts this person's
 // change back (and saves it), which is then just another change for everyone else to receive.
 const FIELD_NAMES = {
-  status: 'RAG', start: 'Start', end: 'End', ref: 'Ref', deps: 'Depends on', parent: 'Rolls up to', summary_id: 'Parent', substream: 'Sub-stream',
+  status: 'RAG', start: 'Start', end: 'End', ref: 'Ref', deps: 'Depends on', parent: 'Rolls up to', summary_id: 'Parent', twin_id: 'Twin of', substream: 'Sub-stream',
   baseline_start: 'Baseline start', baseline_end: 'Baseline end', gitlab_url: 'GitLab URL', use_case_url: 'Use case URL', key_results: 'Key results', metric_measures: 'Metric measures',
   exec_summary: 'Executive summary', next_steps: 'Next steps', get_to_green: 'Get to green plan', period_end: 'Period ending',
   week_ending: 'Week ending', lead: 'Area lead', author: 'Author', number: 'Program number', rows: 'RAG options',
@@ -1546,6 +1551,7 @@ function updateItem(m, changes) {
   const before = { ...m, deps: [...m.deps] };
   Object.assign(m, changes);
   m.deps = [...new Set(m.deps)].filter(d => d !== m.id);
+  if (isTask(m)) m.twin_id = ''; // only a milestone can be a twin
 
   const startChanged = m.start !== before.start, endChanged = m.end !== before.end;
   if (!m.start) m.start = m.end;
@@ -1851,6 +1857,141 @@ function confirmTopLevel(hits) {
     dlg.addEventListener('cancel', onCancel);
     dlg.addEventListener('close', onClose);
   });
+}
+
+/* ---- twins ---- */
+// A milestone can be the twin of a milestone in another workspace (twin_id: its master). The twin
+// is an ordinary item here, planned and moved like any other: the link only compares the two
+// dates, and a twin whose date differs from its master's is flagged as out of step. Nothing ever
+// moves across workspaces. The link is stored on the twin alone; a master finds its twins by looking.
+const anyItem = (id) => (id ? itemById(id) || state.otherItems.find(m => m.id === id) : undefined);
+const wsCode = (id) => { const p = workspaceById(id); return p ? p.code || p.name : '(deleted workspace)'; };
+// An item named from outside its workspace: "PLT 2.1 Design signed off".
+const farLabel = (m) => `${wsCode(m.workspace_id)} ${fullLabel(m)}`;
+// A twin's master and how many days later (+) or earlier (−) the twin is; null if it isn't a twin.
+function twinInfo(m) {
+  if (!m?.twin_id || isTask(m)) return null;
+  const master = anyItem(m.twin_id);
+  if (!master) return { gone: true, diff: 0 };
+  return { master, diff: master.end && m.end ? daysBetween(master.end, m.end) : 0 };
+}
+// Needs a look: out of step with its master, or its master has gone.
+const twinFlagged = (m) => { const t = twinInfo(m); return !!t && (t.gone || t.diff !== 0); };
+const twinState = (m) => { const t = twinInfo(m); return !t ? '' : t.gone ? 'Master deleted' : t.diff ? 'Out of step' : 'In step'; };
+const outOfStep = (m) => { const t = twinInfo(m); return !!t && !t.gone && t.diff !== 0; };
+// Every master's twins, across all workspaces: master id → [twins].
+function twinIndex() {
+  const out = new Map();
+  for (const x of allItems()) if (x.twin_id && !isTask(x)) (out.get(x.twin_id) || out.set(x.twin_id, []).get(x.twin_id)).push(x);
+  return out;
+}
+const twinsOf = (m) => (isTask(m) ? [] : twinIndex().get(m.id) || []);
+const stepText = (diff) => (diff ? `${daysText(Math.abs(diff))} ${diff > 0 ? 'later' : 'earlier'}` : 'the same date');
+// Would making `master` the master of `m` go round in a circle (it's already, through others, m's twin)?
+function twinLoop(m, master) {
+  for (let x = master, seen = new Set(); x && !seen.has(x.id); x = anyItem(x.twin_id)) { if (m && x.id === m.id) return true; seen.add(x.id); }
+  return false;
+}
+// The master as a downloaded file names it: CODE:ref.
+const twinToken = (m) => { const x = anyItem(m.twin_id); return x ? `${wsCode(x.workspace_id)}:${x.ref || `#${x.id}`}` : ''; };
+// Open an item in whichever workspace it lives, on the plan.
+async function goToFarItem(id) {
+  const x = anyItem(id);
+  if (!x) return;
+  if (x.workspace_id !== state.workspaceId) await switchWorkspace(x.workspace_id, 'gantt');
+  showItemOnGantt(id);
+}
+// The Items table's Master cell: the master (a way to it) and how far apart the two are.
+function twinCell(m) {
+  const t = twinInfo(m);
+  if (!t) return '';
+  if (t.gone) return `<div class="twin-cell"><span class="twin-diff">≠ Master deleted</span></div>`;
+  return `<div class="twin-cell" title="${escAttr(`Twin of ${farLabel(t.master)} (${fmtNice(t.master.end)})${t.diff ? `: here it’s ${stepText(t.diff)}` : ', in step'}`)}">
+    <i class="twin-dot${t.diff ? ' out' : ''}">${t.diff ? '≠' : '='}</i><button type="button" class="link-btn" data-twin-go="${t.master.id}">${escAttr(farLabel(t.master))}</button>${t.diff ? `<span class="twin-diff">${t.diff > 0 ? '+' : '−'}${daysText(Math.abs(t.diff))}</span>` : ''}</div>`;
+}
+/* Twin from another workspace: tick milestones in a master plan and get a twin of each here, with
+   the master's title and date, ready to plan around. */
+function openTwinFrom() {
+  const f = document.getElementById('twin-form').elements;
+  const others = state.workspaces.filter(p => p.id !== state.workspaceId);
+  f.ws.innerHTML = others.map(p => `<option value="${escAttr(p.id)}">${escAttr(p.code ? `${p.code} · ${p.name}` : p.name)}</option>`).join('');
+  const withMs = others.find(p => state.otherItems.some(x => x.workspace_id === p.id && !isTask(x)));
+  if (withMs) f.ws.value = withMs.id;
+  f.stream_id.innerHTML = streamOptions(state.items.at(-1)?.stream_id || workspaceStreams()[0]?.id || '').replace(/<option value="" data-new>.*$/, '');
+  document.getElementById('tf-error').textContent = '';
+  renderTwinFrom();
+  document.getElementById('twin-dialog').showModal();
+}
+function renderTwinFrom() {
+  const f = document.getElementById('twin-form').elements;
+  const have = new Set(state.items.map(m => m.twin_id).filter(Boolean));
+  const list = state.otherItems.filter(x => x.workspace_id === f.ws.value && !isTask(x)).sort(cmpRef);
+  document.getElementById('tf-list').innerHTML = list.length ? list.map(x => {
+    const mine = have.has(x.id) && state.items.find(m => m.twin_id === x.id);
+    return `<label class="tf-row${mine ? ' has' : ''}"><input type="checkbox" name="pick" value="${x.id}" ${mine ? 'disabled' : ''} />
+      <span class="tf-title">${x.ref ? `<b>${escAttr(x.ref)}</b> ` : ''}${escAttr(x.title)}</span>
+      <span class="tf-when">${mine ? `already twinned by ${escAttr(itemLabel(mine))}` : fmtNice(x.end)}</span></label>`;
+  }).join('') : `<p class="muted tf-none">That workspace has no milestones to twin.</p>`;
+  refreshTwinFrom();
+}
+function refreshTwinFrom() {
+  const n = document.querySelectorAll('#tf-list input:checked').length;
+  const b = document.querySelector('#twin-form [type=submit]');
+  b.disabled = !n;
+  b.textContent = n ? `Add ${count(n, 'twin', 'twins')}` : 'Add twins';
+}
+async function submitTwinFrom(e) {
+  e.preventDefault();
+  const f = document.getElementById('twin-form').elements;
+  const ids = [...document.querySelectorAll('#tf-list input:checked')].map(i => i.value);
+  const masters = ids.map(anyItem).filter(Boolean);
+  if (!masters.length) return;
+  if (!f.stream_id.value) return (document.getElementById('tf-error').textContent = 'This workspace has no streams yet: add an item first.');
+  const snap = snapshotData();
+  const made = masters.map(x => ({
+    id: nextId(), workspace_id: state.workspaceId, ref: '', title: x.title, type: 'milestone', description: x.description || '', stream_id: f.stream_id.value, substream: '',
+    owner: '', start: x.end, end: x.end, status: DEFAULT_STATUS, deps: [], baseline_start: '', baseline_end: '', gitlab_url: '', use_case_url: '', key_results: '', metric_measures: '',
+    summary_id: '', twin_id: x.id,
+  }));
+  state.items.push(...made);
+  document.getElementById('twin-dialog').close();
+  growRangeTo(made.map(m => m.id));
+  rerenderCurrentView();
+  if (isShown('editor')) refreshEditor(made.map(m => m.id));
+  const msg = `Added ${count(made.length, 'twin', 'twins')} of ${wsCode(masters[0].workspace_id)} ${T.milestones}`;
+  offerUndo(snap, msg);
+  await saveData(msg, 'Twin from another workspace');
+}
+function wireTwinFrom() {
+  const dlg = document.getElementById('twin-dialog'), form = document.getElementById('twin-form');
+  document.getElementById('btn-items-twin').onclick = openTwinFrom;
+  form.elements.ws.onchange = renderTwinFrom;
+  form.addEventListener('change', (e) => { if (e.target.name === 'pick') refreshTwinFrom(); });
+  form.addEventListener('submit', submitTwinFrom);
+  document.getElementById('tf-close').onclick = document.getElementById('tf-cancel').onclick = () => dlg.close();
+  // a way to the other end of a twin, wherever it's offered outside the quick panel
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-twin-go]');
+    if (b && !b.closest('#quick')) goToFarItem(b.dataset.twinGo);
+  });
+}
+// What the hover card says about twinning.
+function twinTipRows(m) {
+  const rows = [], t = twinInfo(m);
+  if (t?.gone) rows.push(`<div class="tip-row tip-late amber">≠ Its master has been deleted</div>`);
+  else if (t) rows.push(`<div class="tip-row ${t.diff ? 'tip-late amber' : 'tip-muted'}">${t.diff ? '≠' : '='} Twin of ${escAttr(farLabel(t.master))} (${fmtNice(t.master.end)})${t.diff ? `: here it’s ${stepText(t.diff)}` : ', in step'}</div>`);
+  for (const x of twinsOf(m)) rows.push(`<div class="tip-row tip-muted">Twinned in ${escAttr(farLabel(x))}: ${fmtNice(x.end)}${x.end !== m.end ? `, ${stepText(daysBetween(m.end, x.end))}` : ', in step'}</div>`);
+  return rows.join('');
+}
+// The same, in the quick panel, with ways to get to the other end and to match the master's date.
+function twinQuickHtml(m) {
+  const rows = [], t = twinInfo(m), go = (x) => `<button type="button" class="link-btn" data-twin-go="${x.id}" title="Open it in its own workspace">${escAttr(farLabel(x))}</button>`;
+  if (t?.gone) rows.push(`<p class="q-note q-twin out">≠ Its master has been deleted. Unlink it in Edit details.</p>`);
+  else if (t) rows.push(`<p class="q-note q-twin${t.diff ? ' out' : ''}">${t.diff ? '≠' : '='} Twin of ${go(t.master)} (${fmtNice(t.master.end)}). ${t.diff
+    ? `Here it’s ${stepText(t.diff)}. <button type="button" class="link-btn" data-twin-match title="Set this date to the master’s; Save to keep it">Match master</button>` : 'In step.'}</p>`);
+  const twins = twinsOf(m);
+  if (twins.length) rows.push(`<p class="q-note q-twin">Twinned in ${twins.map(x => `${go(x)} (${fmtNice(x.end)}${x.end !== m.end ? `, ${stepText(daysBetween(m.end, x.end))}` : ''})`).join(', ')}. Moving this one moves none of them.</p>`);
+  return rows.join('');
 }
 
 function removeItem(id) {
@@ -2242,6 +2383,7 @@ function layoutStreams(items, xOf, rm, minX, maxX, foldedIn = new Map()) {
 // summaries not under another one, and its top level milestones. Nothing is worked out beyond that.
 // Returns the items to draw, and for each folded stream how many items it holds.
 const SUM_CARET_W = 16;
+const TWIN_OUT = '#f59e0b'; // a twin out of step with its master
 function outlineShown(list) {
   const byId = new Map(state.items.map(m => [m.id, m]));
   const closed = collapsedSummaries(), foldedStreams = collapsedStreams();
@@ -2600,6 +2742,7 @@ function renderGantt() {
   // flagged milestone clashes: their link is drawn red and the milestone gets a flag
   const clashList = rollupClashes();
   const clashed = new Set(clashList.map(clashKey)), clashedInto = new Set(clashList.map(x => x.p.id));
+  const twinIdx = twinIndex(); // masters here, and who twins them
 
   // ---- dependency connectors (under the items) ----
   // The critical path's own links are drawn whenever it's picked out, even with the lines hidden.
@@ -2634,6 +2777,17 @@ function renderGantt() {
       else {
         const sz = rm.shapeS + 2;
         g.appendChild(svgEl('path', { d: `M ${bx1} ${cy - sz} L ${bx1 + sz} ${cy} L ${bx1} ${cy + sz} L ${bx1 - sz} ${cy} Z`, ...ghost }));
+      }
+    }
+
+    // a twin that's out of step with its master: a dashed outline where the master is, joined to it
+    const tw = twinInfo(m), twOut = !!tw && (tw.gone || tw.diff !== 0);
+    if (tw && !tw.gone && tw.diff) {
+      const md = parseDate(tw.master.end);
+      if (md >= state.rangeStart && md <= state.rangeEnd) {
+        const mx = xOf(md), sz = rm.shapeS + 2;
+        g.appendChild(svgEl('line', { x1: mx, y1: cy, x2: x1, y2: cy, stroke: TWIN_OUT, 'stroke-width': 1.2, 'stroke-dasharray': '2 3', 'pointer-events': 'none', class: 'gantt-twin' }));
+        g.appendChild(svgEl('path', { d: `M ${mx} ${cy - sz} L ${mx + sz} ${cy} L ${mx} ${cy + sz} L ${mx - sz} ${cy} Z`, fill: G.bg, 'fill-opacity': 0.6, stroke: TWIN_OUT, 'stroke-width': 1.4, 'stroke-dasharray': '3 2', 'pointer-events': 'none', class: 'gantt-twin' }));
       }
     }
 
@@ -2684,6 +2838,16 @@ function renderGantt() {
       flag.appendChild(svgEl('circle', { cx: fx, cy: fy, r: 6.5, fill: G.accent, stroke: G.bg, 'stroke-width': 1.5 }));
       flag.appendChild(svgEl('path', { d: `M ${fx - 2} ${fy + 3.5} V ${fy - 3.5} H ${fx + 3} L ${fx + 1.6} ${fy - 1.8} L ${fx + 3} ${fy} H ${fx - 2}`, fill: '#fff', stroke: '#fff', 'stroke-width': 0.6, 'stroke-linejoin': 'round' }));
       g.appendChild(flag);
+    }
+    // twinned with a milestone in another workspace, on its bottom-left corner: "=" on a twin in
+    // step with its master, an amber "≠" on one that isn't, a pair of diamonds on a master
+    if (!m._task && (tw || twinIdx.has(m.id))) {
+      const bx = x1 - rm.shapeS - 1, by = cy + rm.shapeS + 1;
+      const badge = svgEl('g', { class: 'gantt-twin', 'pointer-events': 'none' });
+      badge.appendChild(svgEl('circle', { cx: bx, cy: by, r: 6.5, fill: twOut ? TWIN_OUT : G.bg, stroke: twOut ? G.bg : G.muted, 'stroke-width': 1.5 }));
+      if (tw) badge.appendChild(svgEl('text', { x: bx, y: by + 3.6, 'text-anchor': 'middle', 'font-size': 10.5, 'font-weight': 800, fill: twOut ? '#422006' : G.muted }, twOut ? '≠' : '='));
+      else for (const dx of [-1.6, 1.6]) badge.appendChild(svgEl('path', { d: `M ${bx + dx} ${by - 3} l 3 3 l -3 3 l -3 -3 Z`, fill: 'none', stroke: G.muted, 'stroke-width': 1 }));
+      g.appendChild(badge);
     }
     if (m._side !== 'inside') {
       const anchor = m._side === 'left' ? 'end' : 'start';
@@ -3032,7 +3196,7 @@ function syncGanttSticky() {
 // "packed" fits several items to a row by date, the other orders give each item its own row.
 // The sort is a per-browser preference.
 
-const ganttFilter = { q: '', streams: [], subs: [], owner: '', type: '', rag: [], late: false, crit: false }; // streams: ids, none = all
+const ganttFilter = { q: '', streams: [], subs: [], owner: '', type: '', rag: [], late: false, crit: false, twin: false }; // streams: ids, none = all
 // A sub-stream is named within its stream (two streams can each have a "Build"): kept as "streamId|name".
 const subKey = (streamId, sub) => `${streamId}|${sub || ''}`;
 const subOfKey = (k) => { const i = k.indexOf('|'); return { stream: k.slice(0, i), sub: k.slice(i + 1) }; };
@@ -3055,7 +3219,7 @@ const ganttViewType = (v) => GANTT_VIEWS[String(v || '').trim().toLowerCase()];
 const ganttDefaultType = (wsId = state.workspaceId) => ganttViewType(workspaceById(wsId)?.gantt_view) ?? ganttViewType(APP_CONFIG.ganttView) ?? '';
 const ganttTypeLabel = (t) => t === 'task' ? T.Tasks : t === 'top' ? T.Tops : t === 'milestone' ? T.Milestones : 'All';
 
-const ganttFiltered = () => !!(ganttFilter.q.trim() || ganttFilter.streams.length || ganttFilter.subs.length || ganttFilter.owner || ganttFilter.type !== ganttDefaultType() || ganttFilter.rag.length || ganttFilter.late || ganttFilter.crit);
+const ganttFiltered = () => !!(ganttFilter.q.trim() || ganttFilter.streams.length || ganttFilter.subs.length || ganttFilter.owner || ganttFilter.type !== ganttDefaultType() || ganttFilter.rag.length || ganttFilter.late || ganttFilter.crit || ganttFilter.twin);
 
 function ganttMatches(m) {
   const f = ganttFilter, q = f.q.trim().toLowerCase();
@@ -3066,11 +3230,12 @@ function ganttMatches(m) {
     && (!f.rag.length || f.rag.includes(m.status))
     && (!f.late || isLate(m) || isLateStart(m))
     && (!f.crit || isCritical(m))
+    && (!f.twin || twinFlagged(m))
     && (!q || [m.ref, m.title, m.description, m.key_results, m.metric_measures, m.owner, streamName(m.stream_id), m.substream].join(' ').toLowerCase().includes(q));
 }
 
 function clearGanttFilters() {
-  Object.assign(ganttFilter, { q: '', streams: [], subs: [], owner: '', type: ganttDefaultType(), rag: [], late: false, crit: false });
+  Object.assign(ganttFilter, { q: '', streams: [], subs: [], owner: '', type: ganttDefaultType(), rag: [], late: false, crit: false, twin: false });
   document.getElementById('gf-stream-q').value = '';
 }
 
@@ -3208,6 +3373,8 @@ function renderGanttFilters() {
 
   document.getElementById('gf-late').setAttribute('aria-pressed', f.late);
   document.getElementById('gf-crit').setAttribute('aria-pressed', f.crit);
+  document.getElementById('gf-twin').setAttribute('aria-pressed', f.twin);
+  document.getElementById('gf-twin').hidden = !f.twin && !state.items.some(m => twinInfo(m));
   const q = document.getElementById('gf-q');
   if (document.activeElement !== q) q.value = f.q; // don't disturb the caret while typing
 
@@ -3219,6 +3386,7 @@ function renderGanttFilters() {
     f.rag.length && ['rag', 'RAG', f.rag.join(', ')],
     f.late && ['late', 'Show', 'Overdue or late starting'],
     f.crit && ['crit', 'Show', 'Critical path'],
+    f.twin && ['twin', 'Show', 'Twins out of step'],
   ].filter(Boolean);
   const badge = document.getElementById('gf-badge');
   badge.hidden = !chips.length;
@@ -3258,6 +3426,10 @@ function renderGanttFilters() {
   document.getElementById('toggle-critical').checked = state.showCritical;
   document.getElementById('critical-note').textContent = criticalNote();
   document.getElementById('legend-critical').hidden = !(state.showCritical && criticalInfo().critical.size);
+  const twinIdx = twinIndex();
+  document.getElementById('legend-twin-master').hidden = !state.items.some(m => !isTask(m) && twinIdx.has(m.id));
+  document.getElementById('legend-twin').hidden = !state.items.some(m => twinInfo(m) && !twinFlagged(m));
+  document.getElementById('legend-twin-out').hidden = !state.items.some(twinFlagged);
 
   writeHash();
   const fmtR = (d) => d.toLocaleDateString('en-GB', { month: 'short', year: '2-digit' }).replace(' ', ' ’');
@@ -3347,6 +3519,7 @@ function wireGanttFilters() {
   });
   document.getElementById('gf-late').addEventListener('click', () => { ganttFilter.late = !ganttFilter.late; renderGantt(); });
   document.getElementById('gf-crit').addEventListener('click', () => { ganttFilter.crit = !ganttFilter.crit; renderGantt(); });
+  document.getElementById('gf-twin').addEventListener('click', () => { ganttFilter.twin = !ganttFilter.twin; renderGantt(); });
   document.getElementById('g-last').addEventListener('click', (e) => {
     const id = e.target.closest('[data-gl-item]')?.dataset.glItem;
     if (id) { document.activeElement?.blur(); showItemOnGantt(id); }
@@ -3358,7 +3531,7 @@ function wireGanttFilters() {
     if (!k) return;
     if (k === 'all') clearGanttFilters();
     else if (k === 'streams') { const before = ganttFilter.streams; ganttFilter.streams = []; pruneSubFilter(before); }
-    else ganttFilter[k] = k === 'rag' || k === 'streams' || k === 'subs' ? [] : k === 'late' || k === 'crit' ? false : k === 'type' ? ganttDefaultType() : '';
+    else ganttFilter[k] = k === 'rag' || k === 'streams' || k === 'subs' ? [] : k === 'late' || k === 'crit' || k === 'twin' ? false : k === 'type' ? ganttDefaultType() : '';
     renderGantt();
   });
   document.getElementById('gs-streams').addEventListener('change', (e) => { ganttSort.streams = e.target.value; saveSort(); });
@@ -3389,6 +3562,7 @@ function showTip(m, e) {
     ${progress}
     ${isTopLevel(m) ? `<div class="tip-row tip-tl">Top level — under change control</div>` : ''}
     ${clashTipRows(m)}
+    ${twinTipRows(m)}
     ${isLate(m) ? `<div class="tip-row tip-late">${lateText(m)}</div>` : isLateStart(m) ? `<div class="tip-row tip-late amber">${lateStartText(m)}</div>` : ''}
     ${baselineRow(m)}
     ${floatRows(m).map(([crit, text]) => `<div class="tip-row ${crit ? 'tip-crit' : 'tip-muted'}">${escAttr(text)}</div>`).join('')}
@@ -3449,7 +3623,7 @@ let editOpened = null; // its values when the dialog opened
 let edDeps = [];
 let edFeeds = null; // adding a new item from a milestone's ＋: the milestone, which will depend on it
 
-const EDIT_FIELDS = ['ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'status', 'summary_id',
+const EDIT_FIELDS = ['ref', 'title', 'type', 'description', 'stream_id', 'substream', 'owner', 'start', 'end', 'status', 'summary_id', 'twin_id',
   'gitlab_url', 'use_case_url', 'key_results', 'metric_measures'];
 const URL_FIELDS = { gitlab_url: 'GitLab URL', use_case_url: 'Use case URL' };
 
@@ -3491,7 +3665,7 @@ function openEditDialog(m, copy, under) {
     ref: '', title: '', description: '', stream_id: under.stream_id, substream: under.substream, owner: under.owner, gitlab_url: '', use_case_url: '', key_results: '', metric_measures: '',
     type: 'task', start: under.end || under.start || today, end: under.end || under.start || today, status: DEFAULT_STATUS, deps: [],
     ...(isSummary(under) ? { summary_id: under.id, start: under.start || today } : { summary_id: under.summary_id || '' }),
-  }) || (copy && { ...copy, ref: '', title: `${copy.title} (copy)`, deps: [...copy.deps] }) || {
+  }) || (copy && { ...copy, ref: '', title: `${copy.title} (copy)`, deps: [...copy.deps], twin_id: '' }) || {
     ref: '', title: '', description: '', stream_id: last?.stream_id || workspaceStreams()[0]?.id || '', substream: '', owner: '', gitlab_url: '', use_case_url: '', key_results: '', metric_measures: '',
     type: 'milestone', start: today, end: today, status: DEFAULT_STATUS, deps: [], summary_id: '',
   };
@@ -3500,6 +3674,7 @@ function openEditDialog(m, copy, under) {
   f.summary_id.innerHTML = summaryOptions(m, v.summary_id);
   f.status.innerHTML = statusOptions(v.status);
   f.stream_id.innerHTML = streamOptions(v.stream_id);
+  fillEdTwin(f, v.twin_id || '');
   for (const k of EDIT_FIELDS) f[k].value = v[k] ?? '';
   for (const k of LINK_FIELDS) f[k].closest('label').hidden = linkHidden(k);
   f.stream_id.dataset.prev = f.stream_id.value;
@@ -3528,6 +3703,27 @@ function openEditDialog(m, copy, under) {
   document.getElementById('edit-dialog').showModal();
   f.title.focus();
   if (copy) f.title.select();
+}
+
+// "Twin of": the master's workspace, then its milestone. A master that's been deleted stays
+// listed so the link isn't lost by saving something else; "Not twinned" unlinks it.
+function fillEdTwin(f, twinId) {
+  const master = anyItem(twinId);
+  const others = state.workspaces.filter(p => p.id !== state.workspaceId);
+  f.twin_ws.innerHTML = `<option value="">Not twinned</option>`
+    + others.map(p => `<option value="${escAttr(p.id)}">${escAttr(p.code ? `${p.code} · ${p.name}` : p.name)}</option>`).join('')
+    + (twinId && !master ? '<option value="?">(master deleted)</option>' : '');
+  f.twin_ws.value = master ? master.workspace_id : twinId ? '?' : '';
+  fillEdTwinItems(f, twinId);
+}
+function fillEdTwinItems(f, twinId = '') {
+  const ws = f.twin_ws.value;
+  const list = ws && ws !== '?' ? state.otherItems.filter(x => x.workspace_id === ws && !isTask(x) && !twinLoop(editing, x)).sort(cmpRef) : [];
+  f.twin_id.innerHTML = ws === '?' ? `<option value="${escAttr(twinId)}">(deleted)</option>`
+    : `<option value="">${ws ? (list.length ? 'Choose its master…' : 'Nothing there to twin') : '—'}</option>`
+      + list.map(x => `<option value="${x.id}">${escAttr(fullLabel(x))} · ${fmtNice(x.end)}</option>`).join('');
+  f.twin_id.value = twinId;
+  f.twin_id.disabled = !ws || ws === '?';
 }
 
 // The workspace's streams (A–Z) by id, plus a way to start a new one.
@@ -3667,6 +3863,7 @@ function updateEdType() {
   note.textContent = kids
     ? `A summary of ${count(kids, T.item, T.items)}: its dates run from the first start to the last end and its RAG is the worst of theirs. Changing its dates moves them all.`
     : `Its ${T.items} move up a level when it stops being a summary.`;
+  document.getElementById('ed-twin').hidden = task || state.workspaces.length < 2;
   document.getElementById('ed-start').classList.toggle('invisible', !task);
   document.getElementById('ed-end-label').textContent = task ? 'End' : 'Date';
   if (!task) f.start.value = f.end.value;
@@ -3699,6 +3896,8 @@ async function submitEditDialog(e) {
   const err = document.getElementById('ed-error');
   const changes = {};
   for (const k of EDIT_FIELDS) changes[k] = f[k].value.trim();
+  if (isRanged(changes.type)) changes.twin_id = '';
+  if (f.twin_ws.value && f.twin_ws.value !== '?' && !changes.twin_id && !isRanged(changes.type)) { f.twin_id.focus(); return (err.textContent = 'Choose the master it’s a twin of, or set “Twin of” to Not twinned.'); }
   changes.deps = edDeps;
   const newStream = f.newstream.hidden ? null : f.newstream.value.trim();
   if (newStream === '' || (newStream === null && !changes.stream_id)) { (f.newstream.hidden ? f.stream_id : f.newstream).focus(); return (err.textContent = 'Name the new stream.'); }
@@ -4362,6 +4561,7 @@ const GRID_COLS = [
   { key: 'start', label: 'Start', w: 135, kind: 'date', show: fmtNice },
   { key: 'end', label: 'End', w: 135, kind: 'date', show: fmtNice },
   { key: 'summary_id', label: 'Parent', w: 170, title: 'The summary it’s under (Group under new summary, Indent and Outdent on the selection bar set it too)', show: itemShow, order: byItemRef, blank: '(None)' },
+  { key: 'twin', label: 'Master', w: 230, title: 'The milestone in another workspace this is a twin of, and whether the two dates still match (set it in Edit details)', vals: twinState, blank: '(Not twinned)' },
   { key: 'type', label: 'Type', w: 170, title: 'A single date (diamond; top level ones are under change control and ringed) or a date range (bar)', show: typeLabel },
   { key: 'deps', label: 'Depends on', w: 190, show: itemShow, order: byItemRef, blank: '(None)' },
   { key: 'stream', label: 'Stream', w: 120, vals: (m) => streamName(m.stream_id), blank: '(No stream)' },
@@ -4404,6 +4604,7 @@ function gridValue(m, key, byId) {
     case 'summary_id': return m.summary_id ? fullLabel(byId.get(m.summary_id)) : '';
     case 'deps': return m.deps.map(d => fullLabel(byId.get(d))).join(' ');
     case 'stream': return streamName(m.stream_id);
+    case 'twin': return twinState(m);
     default: return m[key] ?? '';
   }
 }
@@ -4551,6 +4752,7 @@ function renderEditor(highlight = [], keepOrder = false) {
       status: quick ? `<div class="rag-pick sm compact${sumKids ? ' q-locked' : ''}"${sumKids ? ' title="A summary’s RAG is the worst of its items’"' : ''}>${ragButtons(m.status, `data-i="${i}"`)}</div>`
         : `<select data-i="${i}" data-k="status" class="status-sel" style="color:${pal(m.status).dark}"${sumKids ? ' disabled title="A summary’s RAG is the worst of its items’"' : ''}>${statusOptions(m.status)}</select>`,
       summary_id: `<select data-i="${i}" data-k="summary_id">${sumOpts}</select>`,
+      twin: twinCell(m),
       deps: `<div class="deps">${chips}<input data-adddep="${i}" class="add-dep" placeholder="+ add" autocomplete="off" /></div>`,
       actions: quick ? (reportsOff() ? '' : `<button class="btn btn-sm" data-report="${m.id}" title="Write a report on this ${escAttr(T.item)}">New report</button>`)
         : `<button class="btn-del" data-del="${i}" title="Delete row">✕</button>`,
@@ -5415,6 +5617,7 @@ function renderQuick() {
       </div>
     </div>
     <label class="q-parent"><span class="q-label">Parent</span><select name="summary_id" title="The summary it sits under">${summaryOptions(m, d.summary_id)}</select></label>
+    ${twinQuickHtml(m)}
     ${itemLinks(m).length ? `<div class="q-links">${itemLinks(m).map(([k, u]) => `<span>${k}: ${linkOut(u)}</span>`).join('')}</div>` : ''}
     ${isTopLevel(m) ? `<p class="q-note q-tl">⚠ Top level ${escAttr(T.milestone)} — under change control. Saving a new date asks for confirmation.</p>` : ''}
     ${gates.length ? `<p class="q-note">${escAttr(gates.map(g => `${fullLabel(g)} (${fmtNice(g.end)})`).join(', '))} ${gates.length > 1 ? 'depend' : 'depends'} on it. Ending after ${gates.length > 1 ? 'one' : 'it'} asks whether to move it or flag the clash.</p>` : ''}
@@ -5469,6 +5672,18 @@ function onQuickClick(e) {
     renderQuick();
     document.querySelector(`#quick .rag-pick [aria-pressed="true"]`)?.focus();
     return;
+  }
+  const far = e.target.closest('[data-twin-go]');
+  if (far) {
+    if (quickDirty() && !confirm('Discard the changes you haven’t saved?')) return;
+    hideQuick();
+    return goToFarItem(far.dataset.twinGo);
+  }
+  if (e.target.closest('[data-twin-match]')) { // the master's date goes in the draft: Save keeps it, as any date change
+    const t = twinInfo(m);
+    if (t?.master?.end) { d.end = t.master.end; if (!isRanged(d.type)) d.start = d.end; }
+    quickMsg = '';
+    return renderQuick();
   }
   const type = e.target.closest('[data-type]');
   if (type) {
@@ -7208,14 +7423,14 @@ function wireReports() {
 // Downloads the items currently listed on the Items tab (filters and sort applied), in the
 // milestones.csv columns except that links name items by ref, as Import expects, so the file
 // loads straight back in (into this workspace or another). An item without a ref is named #id.
-const EXPORT_COLUMNS = COLUMNS.map(c => (c === 'stream_id' ? 'stream' : c === 'summary_id' ? 'parent' : c)); // streams by name, for people
+const EXPORT_COLUMNS = COLUMNS.map(c => (c === 'stream_id' ? 'stream' : c === 'summary_id' ? 'parent' : c === 'twin_id' ? 'twin_of' : c)); // streams by name, for people
 function itemsExportCSV(items) {
   const byId = new Map(state.items.map(m => [m.id, m]));
   const name = (id) => { const x = byId.get(id); return x?.ref || `#${id}`; };
   const lines = [EXPORT_COLUMNS.join(',')];
   for (const m of items) {
     lines.push([m.id, m.workspace_id, m.ref, m.title, m.type, m.description, streamName(m.stream_id), m.substream, m.owner, m.start, m.end,
-      m.status, m.deps.map(name).join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url, m.key_results, m.metric_measures, m.summary_id ? name(m.summary_id) : ''].map(csvEscape).join(','));
+      m.status, m.deps.map(name).join(';'), m.baseline_start, m.baseline_end, m.gitlab_url, m.use_case_url, m.key_results, m.metric_measures, m.summary_id ? name(m.summary_id) : '', twinToken(m)].map(csvEscape).join(','));
   }
   return lines.join('\n') + '\n';
 }
@@ -7776,6 +7991,7 @@ function wireImport() {
   const dlg = document.getElementById('import-dialog');
   const close = () => dlg.close();
   document.getElementById('btn-items-import').onclick = openImportDialog;
+  wireTwinFrom();
   document.getElementById('im-close').onclick = close;
   document.getElementById('im-cancel').onclick = close;
   document.getElementById('im-change').onclick = () => { document.getElementById('im-file').value = ''; showImportStep('source'); };
@@ -8724,6 +8940,27 @@ function renderOverviewTable(id, subjects, one, many) {
 let overviewRows = [], streamRows = []; // as last rendered, for clicks and the CSV
 function renderOverview() {
   overviewRows = renderOverviewTable('overview', programsInOrder().map(programSubject), 'workspace', 'workspaces');
+  renderTwinPanel();
+}
+// Under the workspaces: every twinned milestone, master first, and how far apart the two dates are.
+// Out of step first (widest gap first), then by master.
+function renderTwinPanel() {
+  const rows = allItems().map(m => ({ m, t: twinInfo(m) })).filter(r => r.t);
+  rows.sort((a, b) => (!a.t.gone - !b.t.gone) || Math.abs(b.t.diff) - Math.abs(a.t.diff)
+    || (a.t.master && b.t.master ? farLabel(a.t.master).localeCompare(farLabel(b.t.master), undefined, { numeric: true }) : 0));
+  const panel = document.getElementById('twin-panel');
+  panel.hidden = !rows.length;
+  if (!rows.length) return;
+  const off = rows.filter(r => r.t.gone || r.t.diff).length;
+  document.getElementById('twin-count').textContent = `${count(rows.length, 'twin', 'twins')} · ${off ? `${off} out of step` : 'all in step'}`;
+  const cell = (x) => `<td class="tw-item"><span class="prog-code">${escAttr(wsCode(x.workspace_id))}</span> <button type="button" class="link-btn" data-twin-go="${x.id}" title="Open it in its workspace">${escAttr(fullLabel(x))}</button></td>
+    <td class="tw-rag">${statusPill(x.status, ragOf(x.workspace_id).map)}</td><td class="tw-date">${fmtNice(x.end)}</td>`;
+  document.getElementById('twin-body').innerHTML = rows.map(({ m, t }) => `
+    <tr class="${t.gone || t.diff ? 'tw-out' : ''}">
+      ${t.gone ? '<td class="tw-item muted" colspan="3">(deleted)</td>' : cell(t.master)}
+      ${cell(m)}
+      <td class="tw-diff">${t.gone ? '<b>Master deleted</b>' : t.diff ? `<b>${t.diff > 0 ? '+' : '−'}${daysText(Math.abs(t.diff))}</b> <span class="muted">${t.diff > 0 ? 'later' : 'earlier'} than the master</span>` : '<span class="muted">In step</span>'}</td>
+    </tr>`).join('');
 }
 function renderStreamOverview() {
   const p = currentWorkspace();
@@ -8880,6 +9117,7 @@ function dashAttention(p, items) {
   const deps = raid.filter(r => r.kind === 'dependency');
   const blocked = deps.filter(r => r.status === 'Blocked'), atRisk = deps.filter(r => r.status === 'At risk');
   const lateActs = actionsOf().filter(a => !isActionDone(a) && actionOverdue(a)).sort(actionOrder);
+  const offStep = items.filter(twinFlagged);
   const due = reportsOff() ? [] : reportsDue();
   const [cur] = updatesFor(p.id);
   const names = (list, label, more = '') => {
@@ -8894,6 +9132,8 @@ function dashAttention(p, items) {
     blocked.length && { tone: 'bad', n: blocked.length, what: blocked.length === 1 ? 'dependency blocked' : 'dependencies blocked', go: { k: 'raid', kind: 'dependency' }, detail: names(blocked, r => r.ref ? `${r.ref} ${r.title}` : r.title) },
     high.length && { tone: 'bad', n: high.length, what: `${high.length === 1 ? 'risk or issue' : 'risks and issues'} rated High`, go: { k: 'raid' }, detail: names(high, r => r.ref ? `${r.ref} ${r.title}` : r.title) },
     lateActs.length && { tone: 'bad', n: lateActs.length, what: `meeting ${lateActs.length === 1 ? 'action' : 'actions'} overdue`, go: { k: 'meetings', tab: 'actions' }, detail: names(lateActs, a => a.ref ? `${a.ref} ${a.text}` : a.text) },
+    offStep.length && { tone: 'warn', n: offStep.length, what: `${offStep.length === 1 ? 'twin' : 'twins'} out of step with ${offStep.length === 1 ? 'its master' : 'their masters'}`, go: { k: 'gantt', twin: true },
+      detail: names(offStep, m => { const t = twinInfo(m); return `${itemLabel(m)} (${t.gone ? 'master deleted' : stepText(t.diff)})`; }) },
     atRisk.length && { tone: 'warn', n: atRisk.length, what: atRisk.length === 1 ? 'dependency at risk' : 'dependencies at risk', go: { k: 'raid', kind: 'dependency' }, detail: names(atRisk, r => r.ref ? `${r.ref} ${r.title}` : r.title) },
     due.length && { tone: 'warn', n: due.length, what: `${due.length === 1 ? 'report' : 'reports'} due for this period`, go: { k: 'reports', mode: 'due' }, detail: names(due, d => itemLabel(d.m)) },
     isStale(cur) && { tone: 'warn', n: '!', what: cur ? 'No weekly update this week' : 'No weekly update yet', go: { k: 'update' }, detail: cur ? `The last was for w/e ${fmtShort(cur.week_ending)}` : 'Record one with <b>Weekly update</b>' },
@@ -8919,6 +9159,7 @@ function dashTiles(p, items) {
   const blocked = deps.filter(r => r.status === 'Blocked').length, atRisk = deps.filter(r => r.status === 'At risk').length;
   const due = reportsOff() ? null : reportsDue().length;
   const openActs = actionsOf().filter(a => !isActionDone(a)), lateActs = openActs.filter(actionOverdue).length;
+  const twinned = items.filter(m => twinInfo(m));
   const tile = (key, label, value, sub, go, tone = '', extra = '') => dashBtn(`dash-tile${tone ? ` tone-${tone}` : ''}`, go, null,
     `<span class="dash-tile-l">${label}</span><span class="dash-tile-v">${value}</span>${sub ? `<span class="dash-tile-s">${sub}</span>` : ''}${extra}`, `id="dash-tile-${key}"`);
   const tiles = [
@@ -8933,6 +9174,7 @@ function dashTiles(p, items) {
       { k: 'raid', kind: 'dependency' }, blocked ? 'bad' : atRisk ? 'warn' : ''),
     tile('actions', 'Open actions', openActs.length, lateActs ? count(lateActs, 'overdue', 'overdue') : openActs.length ? 'none overdue' : state.meetings.some(m => m.workspace_id === p.id) ? 'All done' : 'No meetings yet',
       { k: 'meetings', tab: 'actions' }, lateActs ? 'bad' : ''),
+    twinned.length ? tile('twins', 'Twins out of step', `${twinned.filter(twinFlagged).length}<small>/${twinned.length}</small>`, twinned.some(twinFlagged) ? 'differ from their master' : 'All in step with their masters', { k: 'gantt', twin: twinned.some(twinFlagged) }, twinned.some(twinFlagged) ? 'warn' : 'good') : '',
     tile('dates', 'Date changes', '<span class="dash-tile-wait">…</span>', 'in the last 30 days', { k: 'view', view: 'dates' }),
   ];
   return `<div class="dash-tiles" style="--span:12">${tiles.join('')}</div>`;
@@ -9150,7 +9392,7 @@ async function dashGo(go) {
   switch (go.k) {
     case 'gantt':
       clearGanttFilters();
-      Object.assign(ganttFilter, { streams: go.stream ? [go.stream] : [], owner: go.owner || '', type: go.type || '', rag: go.rag || [], late: !!go.late });
+      Object.assign(ganttFilter, { streams: go.stream ? [go.stream] : [], owner: go.owner || '', type: go.type || '', rag: go.rag || [], late: !!go.late, twin: !!go.twin });
       return switchView('gantt');
     case 'item': return showItemOnGantt(go.id);
     case 'raid': {
@@ -11105,9 +11347,10 @@ async function renderChanges() {
     const ago = daysBetween(d, todayISO());
     return `<option value="${d}" ${d === chSince ? 'selected' : ''}>the start of ${fmtNice(d)}${ago ? ` (${ago === 1 ? 'yesterday' : `${ago} days ago`})` : ' (today)'}</option>`;
   }).join('');
-  let before;
+  let before, beforeAll;
   try {
-    before = (await itemsOn(chSince)).filter(m => m.workspace_id === state.workspaceId);
+    beforeAll = await itemsOn(chSince);
+    before = beforeAll.filter(m => m.workspace_id === state.workspaceId);
   } catch (err) {
     body.innerHTML = `<p class="due-empty">Couldn’t read the copy from ${fmtNice(chSince)} (${escAttr(err.message)}).</p>`;
     return;
@@ -11116,7 +11359,11 @@ async function renderChanges() {
   const d = diffItems(before, state.items);
   const reports = changesSince(chSince);
   chSummary = changeSummary(d, reports, chSince);
-  const n = d.rag.length + d.dates.length + d.added.length + d.removed.length;
+  // masters (in other workspaces) of twins here whose date has moved since then
+  const wasAt = new Map(beforeAll.map(m => [m.id, m.end]));
+  const masters = state.items.map(m => ({ m, t: twinInfo(m) })).filter(({ t }) => t?.master && wasAt.has(t.master.id) && wasAt.get(t.master.id) !== t.master.end)
+    .map(({ m, t }) => ({ m, t, was: wasAt.get(t.master.id), days: daysBetween(wasAt.get(t.master.id), t.master.end) }));
+  const n = d.rag.length + d.dates.length + d.added.length + d.removed.length + masters.length;
   document.getElementById('ch-count').textContent = `${count(n, `${T.item} changed`, `${T.items} changed`)} · ${count(reports.length, 'report', 'reports')}`;
 
   const lbl = (m) => `<span class="ch-item">${m.ref ? `<b class="ref">${escAttr(m.ref)}</b> ` : ''}${escAttr(m.title)}</span>`;
@@ -11135,6 +11382,7 @@ async function renderChanges() {
     <div class="ch-grid">
       ${section('RAG changes', d.rag.map(x => `<li>${link(x.m)}<span class="ch-what">${statusPill(x.from)} <span class="ch-arrow">→</span> ${statusPill(x.to)}</span></li>`), 'No RAG changes.')}
       ${section('Dates moved', d.dates.map(x => `<li>${link(x.m)}<span class="ch-what"><b class="${x.days > 0 ? 'ch-slip' : x.days < 0 ? 'ch-gain' : ''}">${x.days > 0 ? `+${daysText(x.days)}` : x.days < 0 ? `−${daysText(-x.days)}` : 'start moved'}</b> <span class="muted">was ${when(x.o)}, now ${when(x.m)}</span></span></li>`), 'No dates moved.')}
+      ${masters.length ? section('Masters moved', masters.map(x => `<li>${link(x.m)}<span class="ch-what"><b class="${x.days > 0 ? 'ch-slip' : 'ch-gain'}">${x.days > 0 ? '+' : '−'}${daysText(Math.abs(x.days))}</b> <span class="muted">its master ${escAttr(farLabel(x.t.master))} was ${fmtNice(x.was)}, now ${fmtNice(x.t.master.end)} · ${x.t.diff ? `here it’s ${stepText(x.t.diff)}` : 'now in step'}</span></span></li>`), '') : ''}
       ${section(`${T.Items} added`, d.added.map(m => `<li>${link(m)}<span class="ch-what muted">${escAttr(typeName(m))} · ${when(m)}</span></li>`), `No ${escAttr(T.items)} added.`)}
       ${section(`${T.Items} removed`, d.removed.map(m => `<li>${lbl(m)}<span class="ch-what muted">${escAttr(m.status)} · ${when(m)}</span></li>`), `No ${escAttr(T.items)} removed.`)}
       ${section('Reports written or updated', reports.sort((a, b) => b.period_end.localeCompare(a.period_end)).map(r => {
@@ -11207,6 +11455,7 @@ function glValue(f, v) {
   if (GL_DATES.includes(f) && parseDate(v)) return fmtNice(v);
   if (f === 'stream_id') return streamName(v) || v;
   if (f === 'parent' || f === 'summary_id') return (itemById(v) && itemLabel(itemById(v))) || v;
+  if (f === 'twin_id') return anyItem(v) ? farLabel(anyItem(v)) : '(deleted)';
   if (f === 'depends_on') return v.split(/[;,\s]+/).filter(Boolean).map(id => itemById(id)?.ref || id).join(', ');
   if (f === 'type') return typeLabel(v);
   return v.length > 60 ? v.slice(0, 60) + '…' : v;
@@ -13862,6 +14111,7 @@ function readHash() {
   if (q.get('rag')) filter.rag = q.get('rag').split(',').filter(Boolean);
   if (q.get('late') === '1') filter.late = true;
   if (q.get('crit') === '1') filter.crit = true;
+  if (q.get('twin') === '1') filter.twin = true;
   return { ws: m[1] ? decodeURIComponent(m[1]) : '', view: m[2], filter: m[2] === 'gantt' && Object.keys(filter).length ? filter : null, item: q.get('item') || '',
     meeting: m[2] === 'meetings' ? q.get('m') || '' : '', tab: m[2] === 'meetings' && q.get('tab') === 'actions' ? 'actions' : '' };
 }
@@ -13881,6 +14131,7 @@ function writeHash() {
     if (f.rag.length) q.set('rag', f.rag.join(','));
     if (f.late) q.set('late', '1');
     if (f.crit) q.set('crit', '1');
+    if (f.twin) q.set('twin', '1');
     if (q.toString()) h += `?${q}`;
   }
   if (view === 'meetings') { // the tab, and the meeting being read
@@ -14257,6 +14508,7 @@ function wireEvents() {
   const form = document.getElementById('edit-form');
   form.addEventListener('submit', submitEditDialog);
   form.elements.type.addEventListener('change', updateEdType);
+  form.elements.twin_ws.addEventListener('change', () => fillEdTwinItems(form.elements));
   form.elements.stream_id.addEventListener('change', (e) => { pickEdStream(e.target); edStreamChanged(form.elements); });
   form.elements.newstream.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;

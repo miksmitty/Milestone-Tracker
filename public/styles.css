@@ -2099,3 +2099,34 @@ mark { background: var(--flash); color: inherit; border-radius: 2px; padding: 0 
 .q-parent { display: flex; align-items: center; gap: 8px; margin: 8px 0 2px; }
 .q-parent .q-label { margin: 0; }
 .q-parent select { flex: 1; min-width: 0; font: inherit; font-size: 12.5px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel); color: var(--text); }
+
+/* ---- twins: a milestone twinned to its master in another workspace ---- */
+.ed-twin { display: flex; gap: 8px; }
+.ed-twin select { min-width: 0; flex: 1 1 0; }
+.ed-twin select:first-child { flex: 0 1 38%; }
+.q-note.q-twin .link-btn { font-size: inherit; }
+.q-note.q-twin.out { color: #b45309; font-weight: 600; }
+:root[data-dark] .q-note.q-twin.out { color: #fbbf24; }
+.twin-dot { width: 13px; height: 13px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: 1.5px solid var(--muted); color: var(--muted); font-style: normal; font-size: 10px; font-weight: 800; line-height: 1; vertical-align: -2px; }
+.twin-dot.out { background: #f59e0b; border-color: #f59e0b; color: #422006; }
+.twin-cell { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 6px; font-size: 12.5px; }
+.twin-cell .link-btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: inherit; }
+.twin-cell .twin-diff { color: #b45309; font-weight: 600; white-space: nowrap; }
+:root[data-dark] .twin-cell .twin-diff { color: #fbbf24; }
+
+.twin-panel { margin-top: 22px; }
+.twin-panel h2 { font-size: 15px; margin: 0 0 8px; display: flex; align-items: baseline; gap: 10px; }
+.twin-table td { padding: 7px 10px; border-top: 1px solid var(--border); vertical-align: middle; }
+.twin-table .tw-item .link-btn { font-size: inherit; text-align: left; }
+.twin-table .tw-date { white-space: nowrap; }
+.twin-table th:nth-child(4), .twin-table td:nth-child(4), .twin-table td.tw-diff, .twin-table th:last-child { border-left: 1px solid var(--border); }
+.twin-table tr.tw-out .tw-diff b { color: #b45309; }
+:root[data-dark] .twin-table tr.tw-out .tw-diff b { color: #fbbf24; }
+.twin-dialog { width: min(620px, 94vw); }
+.tf-list { margin: 12px 0 0; max-height: 44vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.tf-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-top: 1px solid var(--border); font-size: 13px; cursor: pointer; }
+.tf-row:first-child { border-top: 0; }
+.tf-row.has { opacity: .55; cursor: default; }
+.tf-row .tf-title { flex: 1; min-width: 0; }
+.tf-row .tf-when { color: var(--muted); white-space: nowrap; font-size: 12px; }
+.tf-none { padding: 14px; margin: 0; }

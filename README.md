@@ -270,7 +270,7 @@ On screen every date reads dd/Mmm/yyyy (e.g. 05/Jan/2026), whatever the browser'
 Items live in [milestones.csv](milestones.csv) with columns:
 
 ```
-id,workspace_id,ref,title,type,description,stream_id,substream,owner,start,end,rag,parent,depends_on,baseline_start,baseline_end,gitlab_url,use_case_url,key_results,metric_measures,summary_id
+id,workspace_id,ref,title,type,description,stream_id,substream,owner,start,end,rag,parent,depends_on,baseline_start,baseline_end,gitlab_url,use_case_url,key_results,metric_measures,summary_id,twin_id
 ```
 
 - **workspace_id**: the workspace the item belongs to (`id` in workspaces.csv)
@@ -282,6 +282,7 @@ id,workspace_id,ref,title,type,description,stream_id,substream,owner,start,end,r
 - **rag**: one of the workspace's RAG options (by default `Green` | `Amber` | `Red` | `Complete` | `Not Started`). Matching ignores case; a status that isn't in the list is kept and shown in grey. Files with the older `status` column still load
 - **stream_id**: the item's stream (`id` in streams.csv; see **Streams**). An older file or backup with a `stream` column naming the stream still loads, matched by name. **Export → Download CSV** writes the stream's name, as Import expects
 - **substream**: free text — each distinct value becomes a nested sub-stream within the stream
+- **twin_id**: id of the milestone in another workspace that this milestone is a twin of, its **master** (see **Twins**). Milestones only; files without the column still load
 - **summary_id**: id of the summary this item is under, its **Parent** (see **Summaries**). The only parent/child link: everything else is a dependency. Files without the column still load
 - Older files with a `parent` ("rolls up to") column still load: each task that rolled up to a milestone becomes a dependency of that milestone on it, and the column is dropped at the next save
 - **depends_on**: `;`-separated ids this item depends on (finish-to-start). A task that moves pushes the tasks after it along. A milestone never moves by itself: when something it depends on would end after it, you're asked whether to **move it** to fit or **keep its date and flag the clash** (shown in red on the plan and in the Items grid until it's resolved). This is how a milestone is tied to the tasks that deliver it
@@ -354,6 +355,16 @@ A file from **Export → Download CSV** imports straight back in, matched on ref
 - **Add new, update matching** (the default) or **Add all as new**. Dates are read as for items. The preview shows each row as Add, Update, No change or Skip, with anything to check. Import offers Undo
 
 Edit items in the app — in the **Items** table or by clicking an item on the chart. Every change saves to the CSV automatically. In the table, click a column header to sort (▲ / ▼ / off), use the filter row to narrow the list, and drag a header edge to resize a column (double-click to reset); sort and column widths are remembered per browser and never change the CSV order. To copy a value down a column, drag the small square at the corner of the cell you're in over the rows below (or above), as in a spreadsheet: they take its value in one change, with **Undo**. Refs aren't copied, since each is unique. Stream, owner and sub-stream are typed, with the values already in use suggested as you type; the ▾ at the right of the box lists them all to pick from (the same ▾ is on every box with suggestions, in the forms too). You can also edit the CSV in a spreadsheet tool; hit *Reload* in the app afterwards.
+
+## Twins
+
+A milestone can be the **twin** of a milestone in another workspace, its **master**: a project's copy of a programme milestone, say. The twin is an ordinary item in its own plan, moved and linked like any other, so a team can plan a new date before the master plan formally changes. The link only compares the two dates:
+
+- A twin whose date differs from its master's is **out of step**: an amber **≠** on the plan, with a dashed outline where the master is. It clears by itself when the dates match again. Nothing ever moves across workspaces
+- Set it in **Edit details → Twin of** (the master's workspace, then the milestone), or use **Twin from…** on the Items page to add twins of several master milestones at once, with their titles and dates
+- The quick panel names the master and offers **Match master**, which puts the master's date in the panel to save as any other date change; the master's own panel and hover card list its twins and their dates
+- **Items** has a **Master** column to sort and filter by (in step, out of step); the plan's Filter has **Only twins out of step**; the **Dashboard** counts them; **What changed** lists masters that have moved; and **Portfolio** lists every twin with both dates and the difference
+- If a master is deleted its twins stay, flagged, until they're unlinked (**Twin of → Not twinned**)
 
 ## Reports
 
