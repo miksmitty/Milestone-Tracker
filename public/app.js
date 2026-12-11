@@ -804,7 +804,7 @@ const FIELD_NAMES = {
   week_ending: 'Week ending', lead: 'Area lead', author: 'Author', number: 'Program number', rows: 'RAG options',
   likelihood: 'Likelihood', impact: 'Impact', priority: 'Priority', dep_type: 'Dependency type', dep_priorities: 'Dependency priorities', dep_types: 'Dependency types',
   risk_statuses: 'Risk statuses', issue_statuses: 'Issue statuses', dep_statuses: 'Dependency statuses', raid_levels: 'Likelihood and impact levels', reporting_level: 'Reporting level', reporting_levels: 'Reporting levels', text: 'Status update', due: 'Due', party: 'Other party', response: 'Response', links: 'Linked to', kind: 'Type',
-  impact_if: 'Impact if delayed or blocked', accountable: 'Accountable people',
+  impact_if: 'Impact if delayed or blocked', accountable: 'Accountable people', escalation: 'Input for Management Escalation',
   item_term: 'Word for an item', milestone_term: 'Word for a milestone', task_term: 'Word for a task', hidden: 'Hidden fields and features',
 };
 const fieldName = (k) => FIELD_NAMES[k] || k[0].toUpperCase() + k.slice(1).replace(/_/g, ' ');
@@ -9416,7 +9416,7 @@ const RAID_KINDS = {
   },
 };
 const RAID_COLUMNS = ['id', 'workspace_id', 'kind', 'ref', 'title', 'description', 'stream_id', 'owner', 'status', 'rag', 'priority', 'dep_type',
-  'likelihood', 'impact', 'due', 'party', 'response', 'impact_if', 'mitigation', 'accountable', 'reporting_level', 'links', 'raised', 'created', 'updated'];
+  'likelihood', 'impact', 'due', 'party', 'response', 'impact_if', 'mitigation', 'accountable', 'reporting_level', 'escalation', 'links', 'raised', 'created', 'updated'];
 const NOTE_COLUMNS = ['id', 'workspace_id', 'raid_id', 'at', 'by', 'text'];
 // The lists the register offers, until a workspace sets its own (Workspace settings → Register):
 // each kind's statuses (the last closes the entry), the likelihood / impact levels (lowest first),
@@ -9445,6 +9445,8 @@ const raidLink = (v) => { const m = String(v).trim().match(/^(item|stream):(.+)$
 // Statuses from earlier files, in a dependency's terms.
 const DEP_STATUS_WAS = { open: 'Not started', 'in progress': 'Not started', closed: 'Complete' };
 
+// A yes/no field as it's stored: anything that doesn't say yes is No.
+const yesNo = (v) => (/^(y|yes|true|1|x|✓)$/i.test(String(v ?? '').trim()) ? 'Yes' : 'No');
 function rowsToRaid(rows) {
   if (!rows.length) return [];
   const header = rows[0].map(h => h.trim().toLowerCase().replace(/[\s-]+/g, '_'));
@@ -9461,6 +9463,7 @@ function rowsToRaid(rows) {
       likelihood: fromList(o.likelihood, raidLevels(o.workspace_id)), impact: fromList(o.impact, raidLevels(o.workspace_id)),
       priority: fromList(o.priority, wsList(o.workspace_id, 'dep_priorities')), dep_type: fromList(o.dep_type, wsList(o.workspace_id, 'dep_types')),
       reporting_level: fromList(o.reporting_level, wsList(o.workspace_id, 'reporting_levels')),
+      escalation: yesNo(o.escalation),
       links: [...new Set(o.links.split(';').map(raidLink).filter(Boolean))],
     };
   }).filter(r => r.workspace_id && r.kind);
@@ -9592,14 +9595,15 @@ const RAID_COLS = {
   priority: { key: 'priority', label: 'Priority', w: 100, sort: (r) => (r.priority ? prioRank(r.priority) : ''), order: (a, b) => prioRank(a) - prioRank(b), words: ['Sort highest to lowest', 'Sort lowest to highest'], blank: '(No priority)' },
   rag: { key: 'rag', label: 'RAG', w: 110, kind: 'status', blank: '(No RAG)' },
   reporting_level: { key: 'reporting_level', label: 'Reporting level', w: 120, sort: (r) => (r.reporting_level ? repRank(r.reporting_level) : ''), order: (a, b) => repRank(a) - repRank(b), words: ['Sort in list order', 'Sort in reverse order'], blank: '(Not set)' },
+  escalation: { key: 'escalation', label: 'Input for Management Escalation', w: 230, title: 'Whether this is an input for management escalation' },
   status: { key: 'status', label: 'Status', w: 112, sort: (r) => statusRank(r.status), order: (a, b) => statusRank(a) - statusRank(b), words: ['Sort open to closed', 'Sort closed to open'] },
   due: { key: 'due', label: 'Due', w: 100, kind: 'date', show: fmtNice, blank: '(No date)' },
   response: { key: 'response', label: 'Response', w: 260, blank: '(None)' },
   latest: { key: 'latest', label: 'Latest update', w: 280, vals: (r) => notesOf(r)[0]?.text || '', sort: (r) => notesOf(r)[0]?.at || '', words: ['Sort oldest to newest', 'Sort newest to oldest'], blank: '(No updates)' },
 };
 const RAID_SETS = {
-  all: ['ref', 'kind', 'title', 'links', 'owner', 'rating', 'reporting_level', 'status', 'due', 'response'],
-  dependency: ['ref', 'title', 'dep_type', 'stream_id', 'links', 'owner', 'accountable', 'priority', 'reporting_level', 'rag', 'status', 'due', 'latest'],
+  all: ['ref', 'kind', 'title', 'links', 'owner', 'rating', 'reporting_level', 'escalation', 'status', 'due', 'response'],
+  dependency: ['ref', 'title', 'dep_type', 'stream_id', 'links', 'owner', 'accountable', 'priority', 'reporting_level', 'escalation', 'rag', 'status', 'due', 'latest'],
 };
 const raidMode = () => (raidFilter.kind === 'dependency' ? 'dependency' : 'all');
 const raidTable = makeTable({
@@ -9614,6 +9618,7 @@ const RAID_CELLS = {
   title: (r) => `<td class="raid-title">${raidTitleCell(r)}</td>`,
   dep_type: (r) => `<td>${cellOr(r.dep_type)}</td>`,
   reporting_level: (r) => `<td>${cellOr(r.reporting_level)}</td>`,
+  escalation: (r) => `<td>${r.escalation === 'Yes' ? '<b>Yes</b>' : '<span class="muted">No</span>'}</td>`,
   stream_id: (r) => `<td>${streamGo(r.stream_id)}</td>`,
   links: (r) => `<td class="raid-links">${r.links.map(l => linkChip(l)).join('') || dash}</td>`,
   owner: (r) => `<td>${cellOr(r.owner)}</td>`,
@@ -9696,10 +9701,10 @@ function goToLink(link) {
 
 function downloadRaidCSV() {
   renderRaid();
-  const head = ['Ref', 'Type', 'Title', 'Description', 'Stream', 'Linked to', 'Owner', 'Status', 'RAG', 'Priority', 'Dependency type', 'Likelihood', 'Impact', 'Rating', 'Reporting level',
+  const head = ['Ref', 'Type', 'Title', 'Description', 'Stream', 'Linked to', 'Owner', 'Status', 'RAG', 'Priority', 'Dependency type', 'Likelihood', 'Impact', 'Rating', 'Reporting level', 'Input for Management Escalation',
     'Due', 'Raised', 'Other party', 'Response', 'Impact if delayed', 'Mitigation', 'Accountable people', 'Status updates'];
   const lines = raidRows.map(r => [r.ref, RAID_KINDS[r.kind].one, r.title, r.description, streamName(r.stream_id), r.links.map(l => linkInfo(l).title).join('; '), r.owner,
-    r.status, r.rag, r.priority, r.dep_type, r.likelihood, r.impact, raidRating(r).label, r.reporting_level, r.due, r.raised, r.party, r.response, r.impact_if, r.mitigation, r.accountable,
+    r.status, r.rag, r.priority, r.dep_type, r.likelihood, r.impact, raidRating(r).label, r.reporting_level, r.escalation, r.due, r.raised, r.party, r.response, r.impact_if, r.mitigation, r.accountable,
     notesOf(r).map(n => `${fmtStamp(n.at)}${n.by ? ` (${n.by})` : ''}: ${n.text}`).join('\n')].map(csvEscape).join(','));
   const blob = new Blob(['﻿' + [head.map(csvEscape).join(','), ...lines].join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
   const p = currentWorkspace();
@@ -9715,7 +9720,7 @@ function downloadRaidCSV() {
 let rdEditing = null; // entry being edited; null for a new one
 let rdOpened = null;  // it as the dialog showed it, so only what's changed here is saved
 let rdLinks = [];
-const RD_FIELDS = ['ref', 'title', 'description', 'stream_id', 'owner', 'status', 'rag', 'priority', 'dep_type', 'likelihood', 'impact', 'due', 'raised', 'party', 'response', 'impact_if', 'mitigation', 'accountable', 'reporting_level'];
+const RD_FIELDS = ['ref', 'title', 'description', 'stream_id', 'owner', 'status', 'rag', 'priority', 'dep_type', 'likelihood', 'impact', 'due', 'raised', 'party', 'response', 'impact_if', 'mitigation', 'accountable', 'reporting_level', 'escalation'];
 // Fields only some kinds have: cleared on saving any other kind.
 const RD_ONLY = { likelihood: ['risk'], impact: ['risk', 'issue'], stream_id: ['dependency'], rag: ['dependency'], priority: ['dependency'], dep_type: ['dependency'], party: ['dependency'],
   impact_if: ['dependency'], mitigation: ['dependency'], accountable: ['dependency'] };
@@ -9735,7 +9740,7 @@ function openRaidDialog(r, preset = {}) {
   const linkedStream = preset.links?.find(l => l.startsWith('stream:'))?.slice(7) || '';
   const v = r || {
     kind, ref: nextRaidRef(state.workspaceId, kind), title: '', description: '', stream_id: linkedStream, owner: '', status: '', rag: ragOf(state.workspaceId).def,
-    priority: '', dep_type: '', likelihood: midLevel(), impact: midLevel(), due: '', raised: fmtISO(new Date()), party: '', response: '', impact_if: '', mitigation: '', accountable: '', reporting_level: '',
+    priority: '', dep_type: '', likelihood: midLevel(), impact: midLevel(), due: '', raised: fmtISO(new Date()), party: '', response: '', impact_if: '', mitigation: '', accountable: '', reporting_level: '', escalation: 'No',
     links: preset.links || [],
   };
   document.getElementById('rd-kind').innerHTML = Object.entries(RAID_KINDS).map(([k, d]) =>
@@ -9859,7 +9864,7 @@ async function riskToIssue() {
   const issue = {
     id: nextRaidId(), workspace_id: r.workspace_id, kind: 'issue', ref, title: v.title, description: v.description, stream_id: '', owner: v.owner,
     status: raidStatuses('issue', r.workspace_id)[0], rag: '', priority: '', dep_type: '', likelihood: '', impact: v.impact, due: v.due, raised: fmtISO(new Date()),
-    party: '', response: '', impact_if: '', mitigation: '', accountable: '', reporting_level: v.reporting_level, links: [...rdLinks], created: now, updated: now,
+    party: '', response: '', impact_if: '', mitigation: '', accountable: '', reporting_level: v.reporting_level, escalation: v.escalation, links: [...rdLinks], created: now, updated: now,
   };
   state.raid.push(issue);
   const note = (raidId, text) => state.raidNotes.push({ id: nextNoteId(), workspace_id: r.workspace_id, raid_id: raidId, at: now, by: '', text });
@@ -10284,7 +10289,7 @@ function wireRaid() {
 // name items by ref or title, or a stream by name; a risk or issue's stream becomes a link.
 
 const RI_FIELDS = ['kind', 'ref', 'spid', 'title', 'description', 'stream', 'owner', 'status', 'rag', 'priority', 'dep_type', 'likelihood', 'impact',
-  'due', 'raised', 'party', 'response', 'impact_if', 'mitigation', 'accountable', 'reporting_level', 'links', 'notes', 'modified'];
+  'due', 'raised', 'party', 'response', 'impact_if', 'mitigation', 'accountable', 'reporting_level', 'escalation', 'links', 'notes', 'modified'];
 // Several columns can go into these: their text is put together, each under its heading.
 const RI_MULTI = ['description', 'response', 'impact_if', 'mitigation', 'links', 'notes'];
 const RI_DATES = ['due', 'raised', 'modified'];
@@ -10293,7 +10298,7 @@ const riFieldLabel = (k) => ({
   description: 'Description', stream: 'Stream', owner: 'Owner', status: 'Status', rag: 'RAG (dependencies)', priority: 'Priority (dependencies)',
   dep_type: 'Dependency type', likelihood: 'Likelihood (risks)', impact: 'Impact (risks and issues)', due: 'Due date', raised: 'Date raised',
   party: 'Other party (dependencies)', response: 'Mitigation / resolution / next action', impact_if: 'Impact if delayed or blocked (dependencies)',
-  mitigation: 'Mitigation (dependencies)', accountable: 'Accountable people (dependencies)', reporting_level: 'Reporting level', links: `Linked ${T.items} or streams`,
+  mitigation: 'Mitigation (dependencies)', accountable: 'Accountable people (dependencies)', reporting_level: 'Reporting level', escalation: 'Input for Management Escalation (yes / no)', links: `Linked ${T.items} or streams`,
   notes: 'Status updates', modified: 'Last modified (dates updates that have no date)',
 }[k]);
 // Headings are compared with everything but letters and digits removed; earlier names win.
@@ -10330,6 +10335,7 @@ const RI_ALIASES = {
   accountable: ['accountablepeople', 'accountableperson', 'accountablepersons', 'accountableparty', 'accountableparties', 'accountablestakeholders',
     'accountability', 'accountableexec', 'accountableexecutive', 'escalationcontact', 'escalateto'],
   reporting_level: ['reportinglevel', 'reportlevel', 'reportedat', 'reportingtier', 'escalationlevel', 'governancelevel'],
+  escalation: ['inputformanagementescalation', 'inputtomanagementescalation', 'managementescalation', 'mgmtescalation', 'formanagementescalation', 'escalation', 'escalate', 'escalated', 'forescalation'],
   links: ['links', 'linkedto', 'linkeditems', 'linkedmilestones', 'relatedmilestones', 'relatedmilestone', 'affectedmilestones',
     'impactedmilestones', 'relateditems', 'relatedto', 'milestones', 'milestone', 'deliverables', 'deliverable', 'relatedtasks', 'tasks', 'items'],
   notes: ['summarynotes', 'notes', 'comments', 'comment', 'updates', 'update', 'latestupdate', 'statusupdate', 'progressupdate', 'commentary',
@@ -10734,6 +10740,7 @@ function planRaidImport() {
       f.reporting_level = x || v;
       if (!x) row.warn.push(`“${v}” isn't one of this workspace's reporting levels, so it's kept as it is`);
     }
+    if (cell('escalation')) f.escalation = yesNo(cell('escalation'));
     const levels = kind === 'risk' ? ['likelihood', 'impact'] : kind === 'issue' ? ['impact'] : [];
     // Low / medium / high as read become the workspace's own levels (its bottom, middle and top).
     const lv = raidLevels(ws);
@@ -10817,7 +10824,7 @@ async function applyRaidImport() {
       r = {
         id: nextRaidId(), workspace_id: state.workspaceId, kind: row.kind, ref: '', title: '', description: '', stream_id: '', owner: '', status: '',
         rag: '', priority: '', dep_type: '', likelihood: '', impact: '', due: '', raised: '', party: '', response: '', impact_if: '', mitigation: '', accountable: '',
-        reporting_level: '', links: [], created: now, updated: now,
+        reporting_level: '', escalation: 'No', links: [], created: now, updated: now,
       };
       state.raid.push(r);
       added++;

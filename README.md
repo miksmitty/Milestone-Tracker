@@ -203,10 +203,10 @@ Each entry can be **linked to any number of items and whole streams** of its wor
 Entries live in [raid.csv](raid.csv), created when the first is added. `stream_id` is a dependency's own stream; `links` holds `item:<id>` and `stream:<id>` references, `;`-separated:
 
 ```
-id,workspace_id,kind,ref,title,description,stream_id,owner,status,rag,priority,dep_type,likelihood,impact,due,party,response,impact_if,mitigation,accountable,links,raised,created,updated
+id,workspace_id,kind,ref,title,description,stream_id,owner,status,rag,priority,dep_type,likelihood,impact,due,party,response,impact_if,mitigation,accountable,reporting_level,escalation,links,raised,created,updated
 ```
 
-`impact_if`, `mitigation` and `accountable` are a dependency's; files without them still load. Status updates live in [raid-notes.csv](raid-notes.csv), one row per update (`raid_id` is the entry's `id`):
+`impact_if`, `mitigation` and `accountable` are a dependency's; `escalation` (Input for Management Escalation) is `Yes` or `No`; files without them still load. Status updates live in [raid-notes.csv](raid-notes.csv), one row per update (`raid_id` is the entry's `id`):
 
 ```
 id,workspace_id,raid_id,at,by,text

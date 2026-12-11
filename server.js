@@ -74,7 +74,7 @@ const DATASETS = {
   },
   '/api/raid': {
     file: path.join(DATA_DIR, 'raid.csv'),
-    header: 'id,workspace_id,kind,ref,title,description,stream_id,owner,status,rag,priority,dep_type,likelihood,impact,due,party,response,impact_if,mitigation,accountable,reporting_level,links,raised,created,updated\n',
+    header: 'id,workspace_id,kind,ref,title,description,stream_id,owner,status,rag,priority,dep_type,likelihood,impact,due,party,response,impact_if,mitigation,accountable,reporting_level,escalation,links,raised,created,updated\n',
   },
   '/api/raid-notes': {
     file: path.join(DATA_DIR, 'raid-notes.csv'),
