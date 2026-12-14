@@ -2035,6 +2035,65 @@ function wireCopyTo() {
   form.addEventListener('submit', submitCopyTo);
   document.getElementById('cp-close').onclick = document.getElementById('cp-cancel').onclick = () => dlg.close();
 }
+/* Twin with a master: from this plan, link an existing milestone to its master in another
+   workspace. Only the link is made; neither item's title or dates change. */
+let twinSubject = null; // the id of the milestone being linked
+const sameTitle = (a, b) => a.title.trim().toLowerCase() === b.title.trim().toLowerCase();
+function openTwinWith(m) {
+  const f = document.getElementById('twinwith-form').elements;
+  twinSubject = m.id;
+  const others = state.workspaces.filter(p => p.id !== state.workspaceId);
+  f.ws.innerHTML = others.map(p => `<option value="${escAttr(p.id)}">${escAttr(p.code ? `${p.code} · ${p.name}` : p.name)}</option>`).join('');
+  // start at its master; else a milestone of the same name; else somewhere with milestones
+  const master = anyItem(m.twin_id);
+  const likely = master || state.otherItems.find(x => !isTask(x) && sameTitle(x, m) && !twinLoop(m, x));
+  const first = likely?.workspace_id || others.find(p => state.otherItems.some(x => x.workspace_id === p.id && !isTask(x)))?.id;
+  if (first) f.ws.value = first;
+  document.getElementById('tw-what').textContent = fullLabel(m);
+  document.getElementById('tw-remove').hidden = !m.twin_id;
+  fillTwinWith(likely?.id);
+  document.getElementById('twinwith-dialog').showModal();
+}
+// The masters to choose from in the workspace picked.
+function fillTwinWith(pick) {
+  const f = document.getElementById('twinwith-form').elements;
+  const m = itemById(twinSubject);
+  if (!m) return;
+  const list = state.otherItems.filter(x => x.workspace_id === f.ws.value && !isTask(x) && !twinLoop(m, x)).sort(cmpRef);
+  const taken = (x) => state.items.find(t => t.id !== m.id && t.twin_id === x.id);
+  f.master.innerHTML = `<option value="">${list.length ? 'Choose its master…' : 'Nothing there to twin with'}</option>`
+    + list.map(x => `<option value="${x.id}" ${taken(x) ? 'disabled' : ''}>${escAttr(fullLabel(x))} · ${fmtNice(x.end)}${taken(x) ? ` (twinned by ${escAttr(itemLabel(taken(x)))})` : ''}</option>`).join('');
+  const want = pick || list.find(x => sameTitle(x, m) && !taken(x))?.id;
+  f.master.value = list.some(x => x.id === want) ? want : '';
+  refreshTwinWith();
+}
+// How the dates compare with the master picked.
+function refreshTwinWith() {
+  const f = document.getElementById('twinwith-form').elements;
+  const m = itemById(twinSubject), x = anyItem(f.master.value);
+  const diff = x?.end && m?.end ? daysBetween(x.end, m.end) : 0;
+  document.getElementById('tw-note').textContent = !x ? '' : diff ? `This one is ${stepText(diff)} than the master, so it will be flagged ≠.` : 'The two dates are in step.';
+  document.querySelector('#twinwith-form [type=submit]').disabled = !x || x.id === m?.twin_id;
+}
+async function setMaster(masterId) {
+  const m = itemById(twinSubject);
+  document.getElementById('twinwith-dialog').close();
+  if (!m) return;
+  const snap = snapshotData();
+  m.twin_id = masterId;
+  rerenderCurrentView();
+  const msg = masterId ? `${itemLabel(m)} is now a twin of ${farLabel(anyItem(masterId))}` : `${itemLabel(m)} is no longer a twin`;
+  offerUndo(snap, msg);
+  await saveData(msg, 'Twin with a master');
+}
+function wireTwinWith() {
+  const dlg = document.getElementById('twinwith-dialog'), form = document.getElementById('twinwith-form');
+  form.elements.ws.onchange = () => fillTwinWith();
+  form.elements.master.onchange = refreshTwinWith;
+  form.addEventListener('submit', (e) => { e.preventDefault(); if (form.elements.master.value) setMaster(form.elements.master.value); });
+  document.getElementById('tw-remove').onclick = () => setMaster('');
+  document.getElementById('tw-close').onclick = document.getElementById('tw-cancel').onclick = () => dlg.close();
+}
 // What the hover card says about twinning.
 function twinTipRows(m) {
   const rows = [], t = twinInfo(m);
@@ -3033,15 +3092,18 @@ function openGanttItemMenu(m, e) {
   const others = state.workspaces.some(p => p.id !== state.workspaceId);
   const el = newPop('tp-menu');
   tablePop = { el };
+  const twinItem = isTask(m) ? '' // only a milestone can be a twin
+    : `<button type="button" class="tp-item" data-do="twin" ${others || m.twin_id ? '' : 'disabled title="There is no other workspace"'}><span class="tp-ic">=</span>${m.twin_id ? 'Change or remove its master…' : `Twin with a master ${escAttr(T.milestone)}…`}</button>`;
   el.innerHTML = `<div class="tp-head">${escAttr(fullLabel(m))}</div>
     <button type="button" class="tp-item" data-do="update"><span class="tp-ic">✎</span>Update RAG or dates…</button>
-    <button type="button" class="tp-item" data-do="copy" ${others ? '' : 'disabled title="There is no other workspace"'}><span class="tp-ic">⧉</span>Copy to another workspace…</button>`;
+    <button type="button" class="tp-item" data-do="copy" ${others ? '' : 'disabled title="There is no other workspace"'}><span class="tp-ic">⧉</span>Copy to another workspace…</button>${twinItem}`;
   el.addEventListener('click', (ev) => {
     const what = ev.target.closest('[data-do]')?.dataset.do;
     if (!what) return;
     ev.stopPropagation(); // or the click would close the quick panel it opens
     closeTablePop();
     if (what === 'copy') openCopyTo(m);
+    else if (what === 'twin') openTwinWith(m);
     else showQuick(m, e);
   });
   placePop(el, e.clientX, e.clientY);
@@ -8135,6 +8197,7 @@ function wireImport() {
   document.getElementById('btn-items-import').onclick = openImportDialog;
   wireTwinFrom();
   wireCopyTo();
+  wireTwinWith();
   document.getElementById('im-close').onclick = close;
   document.getElementById('im-cancel').onclick = close;
   document.getElementById('im-change').onclick = () => { document.getElementById('im-file').value = ''; showImportStep('source'); };

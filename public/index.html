@@ -1151,6 +1151,28 @@
     </form>
   </dialog>
 
+  <dialog id="twinwith-dialog" class="edit-dialog twin-dialog">
+    <form id="twinwith-form" novalidate>
+      <header class="dlg-head">
+        <span class="type-badge ms">Twins</span>
+        <h2>Twin with a master</h2>
+        <button type="button" id="tw-close" class="dlg-close" title="Close">✕</button>
+      </header>
+      <p class="cf-intro"><b id="tw-what"></b> becomes the twin of the one you choose. Nothing moves: it is flagged when its date no longer matches its master’s.</p>
+      <div class="form-grid">
+        <label class="span2">Master’s workspace<select name="ws"></select></label>
+        <label class="span2">Master<select name="master"></select></label>
+      </div>
+      <p id="tw-note" class="cf-intro muted"></p>
+      <footer class="dlg-foot">
+        <button type="button" id="tw-remove" class="btn">Remove twin</button>
+        <span class="spacer"></span>
+        <button type="button" id="tw-cancel" class="btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Twin</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="freeze-dialog" class="edit-dialog freeze-dialog">
     <form id="freeze-form" novalidate>
       <header class="dlg-head">
