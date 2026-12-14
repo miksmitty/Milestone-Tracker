@@ -1129,6 +1129,28 @@
     </form>
   </dialog>
 
+  <dialog id="copy-dialog" class="edit-dialog twin-dialog">
+    <form id="copy-form" novalidate>
+      <header class="dlg-head">
+        <span class="type-badge ms">Copy</span>
+        <h2>Copy to another workspace</h2>
+        <button type="button" id="cp-close" class="dlg-close" title="Close">✕</button>
+      </header>
+      <p class="cf-intro"><b id="cp-what"></b> is added there with its title, details, owner and dates. It stays here too.</p>
+      <div class="form-grid">
+        <label class="span2">To<select name="ws"></select></label>
+        <label class="span2">Put it in stream<select name="stream_id"></select></label>
+        <label class="check-row span2"><input type="checkbox" name="twin" /> Add as a twin of this one</label>
+      </div>
+      <p id="cp-note" class="cf-intro muted"></p>
+      <footer class="dlg-foot">
+        <span class="spacer"></span>
+        <button type="button" id="cp-cancel" class="btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Copy</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="freeze-dialog" class="edit-dialog freeze-dialog">
     <form id="freeze-form" novalidate>
       <header class="dlg-head">

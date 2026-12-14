@@ -1978,6 +1978,63 @@ function wireTwinFrom() {
     if (b && !b.closest('#quick')) goToFarItem(b.dataset.twinGo);
   });
 }
+/* Copy to another workspace: the item's title, details and dates, as a new item there, and as a
+   twin of this one if asked (milestones only). Its ref, RAG, links on the chart and baseline
+   belong to this plan and aren't copied. */
+let copySource = null; // the id of the item being copied
+function openCopyTo(m) {
+  const f = document.getElementById('copy-form').elements;
+  copySource = m.id;
+  f.ws.innerHTML = state.workspaces.filter(p => p.id !== state.workspaceId)
+    .map(p => `<option value="${escAttr(p.id)}">${escAttr(p.code ? `${p.code} · ${p.name}` : p.name)}</option>`).join('');
+  f.twin.checked = false;
+  document.getElementById('cp-what').textContent = fullLabel(m);
+  fillCopyTo();
+  document.getElementById('copy-dialog').showModal();
+}
+// The streams and the twin box, for the workspace chosen.
+function fillCopyTo() {
+  const f = document.getElementById('copy-form').elements;
+  const m = itemById(copySource);
+  if (!m) return;
+  const name = streamName(m.stream_id);
+  const streams = [...workspaceStreams(f.ws.value)].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const same = streams.find(l => l.name.toLowerCase() === name.toLowerCase());
+  f.stream_id.innerHTML = streams.map(l => `<option value="${escAttr(l.id)}">${escAttr(l.name)}</option>`).join('')
+    + (!same && name ? `<option value="">New stream: ${escAttr(name)}</option>` : '');
+  f.stream_id.value = same ? same.id : name ? '' : streams[0]?.id || '';
+  const has = state.otherItems.find(x => x.workspace_id === f.ws.value && x.twin_id === m.id);
+  const why = isTask(m) ? `Only a ${T.milestone} can be a twin.` : has ? `Already twinned there by ${itemLabel(has)}.` : '';
+  f.twin.disabled = !!why;
+  if (why) f.twin.checked = false;
+  document.getElementById('cp-note').textContent = why || 'A twin is flagged when its date stops matching this one. Neither date moves the other.';
+}
+async function submitCopyTo(e) {
+  e.preventDefault();
+  const f = document.getElementById('copy-form').elements;
+  const m = itemById(copySource), ws = f.ws.value, twin = f.twin.checked;
+  document.getElementById('copy-dialog').close();
+  if (!m || !workspaceById(ws)) return;
+  const snap = snapshotData();
+  const copy = {
+    id: nextId(), workspace_id: ws, ref: '', title: m.title, type: isTask(m) ? m.type : 'milestone', description: m.description || '', // top level is this plan's call
+    stream_id: f.stream_id.value || streamIdFor(ws, streamName(m.stream_id)), substream: m.substream || '',
+    owner: m.owner || '', start: m.start, end: m.end, status: DEFAULT_STATUS, deps: [], baseline_start: '', baseline_end: '',
+    gitlab_url: m.gitlab_url || '', use_case_url: m.use_case_url || '', key_results: m.key_results || '', metric_measures: m.metric_measures || '',
+    summary_id: '', twin_id: twin ? m.id : '',
+  };
+  state.otherItems.push(copy);
+  rerenderCurrentView();
+  const msg = `Copied “${m.title}” to ${wsCode(ws)}${twin ? ' as a twin' : ''}`;
+  offerUndo(snap, msg);
+  await saveData(msg, 'Copy to another workspace');
+}
+function wireCopyTo() {
+  const dlg = document.getElementById('copy-dialog'), form = document.getElementById('copy-form');
+  form.elements.ws.onchange = fillCopyTo;
+  form.addEventListener('submit', submitCopyTo);
+  document.getElementById('cp-close').onclick = document.getElementById('cp-cancel').onclick = () => dlg.close();
+}
 // What the hover card says about twinning.
 function twinTipRows(m) {
   const rows = [], t = twinInfo(m);
@@ -2966,6 +3023,31 @@ function openGanttAddMenu(e) {
   el.querySelector('[data-add]').focus({ preventScroll: true });
 }
 
+/* ---- an item's right-click menu ---- */
+function openGanttItemMenu(m, e) {
+  e.preventDefault();
+  const quick = document.getElementById('quick');
+  if (quick && !quick.hidden && quickDirty()) return; // it's nudging for a Save or Cancel
+  hideQuick();
+  hideTip();
+  const others = state.workspaces.some(p => p.id !== state.workspaceId);
+  const el = newPop('tp-menu');
+  tablePop = { el };
+  el.innerHTML = `<div class="tp-head">${escAttr(fullLabel(m))}</div>
+    <button type="button" class="tp-item" data-do="update"><span class="tp-ic">✎</span>Update RAG or dates…</button>
+    <button type="button" class="tp-item" data-do="copy" ${others ? '' : 'disabled title="There is no other workspace"'}><span class="tp-ic">⧉</span>Copy to another workspace…</button>`;
+  el.addEventListener('click', (ev) => {
+    const what = ev.target.closest('[data-do]')?.dataset.do;
+    if (!what) return;
+    ev.stopPropagation(); // or the click would close the quick panel it opens
+    closeTablePop();
+    if (what === 'copy') openCopyTo(m);
+    else showQuick(m, e);
+  });
+  placePop(el, e.clientX, e.clientY);
+  el.querySelector('[data-do]').focus({ preventScroll: true });
+}
+
 /* ---- dragging on the chart ---- */
 // Drag an item to move it, or the left or right end of a task's bar to change its start or end.
 // Days snap as you go; the card beside the pointer says where it lands and how many items
@@ -3604,7 +3686,6 @@ function showTip(m, e) {
   const when = task
     ? `${fmtShort(m.start)} – ${fmtNice(m.end)} <span class="tip-muted">(${workDays(m.start, m.end)} working ${workDays(m.start, m.end) === 1 ? 'day' : 'days'} · ${daysText(days)} elapsed)</span>`
     : fmtNice(m.end);
-  const where = [m.owner, [streamName(m.stream_id), m.substream].filter(Boolean).join(' › ')].filter(Boolean).map(escAttr).join(' · ');
   const prog = !task && milestoneProgress(m);
   const progress = prog ? `<div class="tip-row"><b>${prog.pct}% complete</b><span class="tip-muted">${prog.doneDays} of ${prog.total} days · ${prog.doneCount} of ${prog.count} ${prog.count === 1 ? T.task : T.tasks} done</span></div>` : '';
   tip.innerHTML = `
@@ -3617,12 +3698,11 @@ function showTip(m, e) {
     ${isLate(m) ? `<div class="tip-row tip-late">${lateText(m)}</div>` : isLateStart(m) ? `<div class="tip-row tip-late amber">${lateStartText(m)}</div>` : ''}
     ${baselineRow(m)}
     ${floatRows(m).map(([crit, text]) => `<div class="tip-row ${crit ? 'tip-crit' : 'tip-muted'}">${escAttr(text)}</div>`).join('')}
-    ${where ? `<div class="tip-row tip-muted">${where}</div>` : ''}
+    ${m.owner ? `<div class="tip-row tip-muted">${escAttr(m.owner)}</div>` : ''}
     ${isSummary(m) ? `<div class="tip-row tip-muted">${summaryTipText(m)}</div>` : ''}
     ${m.summary_id && itemById(m.summary_id) ? `<div class="tip-row tip-muted">Under ${escAttr(fullLabel(itemById(m.summary_id)))}</div>` : ''}
     ${tipLinks(m)}
-    ${m.description ? `<div class="tip-desc">${escAttr(m.description)}</div>` : ''}
-    ${[['key_results', 'Key results'], ['metric_measures', 'Metric measures']].filter(([k]) => m[k] && !linkHidden(k)).map(([k, l]) => `<div class="tip-desc"><b>${l}:</b> ${escAttr(m[k])}</div>`).join('')}
+    ${tipTexts(m)}
     ${itemLinks(m).map(([k, u]) => `<div class="tip-row tip-muted tip-url">${k}: ${escAttr(shortUrl(u, 40))}</div>`).join('')}
     ${lastReportLine(m)}
     ${raidTipLine(m)}
@@ -3631,6 +3711,14 @@ function showTip(m, e) {
   tipAvoid = [...document.querySelectorAll('#gantt-container .gantt-item')].filter(g => ids.has(g.dataset.id)).map(g => g.getBoundingClientRect());
   tip.classList.add('show');
   moveTip(e);
+}
+// The long text fields, each cut to a few lines so the card stays readable; click the item for the rest.
+// Blank lines are closed up so they don't use up the lines shown.
+function tipTexts(m) {
+  return [['description', 'Description'], ['key_results', 'Key results'], ['metric_measures', 'Metric measures']]
+    .filter(([k]) => m[k] && !linkHidden(k))
+    .map(([k, l]) => `<div class="tip-desc"><div class="tip-label">${l}</div><div class="tip-clamp">${escAttr(m[k].trim().replace(/\n\s*\n/g, '\n'))}</div></div>`)
+    .join('');
 }
 // Flagged milestone clashes: this item ends after a milestone that depends on it, or (on a
 // milestone) things it depends on end after it.
@@ -8046,6 +8134,7 @@ function wireImport() {
   const close = () => dlg.close();
   document.getElementById('btn-items-import').onclick = openImportDialog;
   wireTwinFrom();
+  wireCopyTo();
   document.getElementById('im-close').onclick = close;
   document.getElementById('im-cancel').onclick = close;
   document.getElementById('im-change').onclick = () => { document.getElementById('im-file').value = ''; showImportStep('source'); };
@@ -14580,7 +14669,8 @@ function wireEvents() {
     const m = itemAt(e);
     // ⌘, Ctrl or Shift: add it to the selection (Ctrl-click on a Mac arrives as a right-click)
     if (m && (e.metaKey || e.ctrlKey || e.shiftKey)) { e.preventDefault(); hideQuick(); return toggleGanttSel(m.id); }
-    if (m) showQuick(m, e);
+    if (m && type === 'contextmenu') openGanttItemMenu(m, e);
+    else if (m) showQuick(m, e);
     else if (type === 'contextmenu') openGanttAddMenu(e);
   });
   document.getElementById('gantt-scroll').addEventListener('scroll', () => { if (tablePop && !tablePop.t) closeTablePop(); });
