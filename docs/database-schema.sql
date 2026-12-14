@@ -13,7 +13,7 @@ CREATE TABLE workspaces (id INTEGER PRIMARY KEY, number TEXT, name TEXT NOT NULL
 CREATE UNIQUE INDEX ux_ws_name ON workspaces(lower(name)); CREATE UNIQUE INDEX ux_ws_number ON workspaces(number) WHERE number IS NOT NULL;
 CREATE TABLE workspace_options (workspace_id INTEGER NOT NULL REFERENCES workspaces, list_key TEXT NOT NULL, position INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(workspace_id,list_key,position));
 CREATE TABLE workspace_hidden (workspace_id INTEGER NOT NULL REFERENCES workspaces, field TEXT NOT NULL, PRIMARY KEY(workspace_id,field));
-CREATE TABLE rag_options (workspace_id INTEGER NOT NULL REFERENCES workspaces, name TEXT NOT NULL, position INTEGER NOT NULL, color TEXT, description TEXT, get_to_green INTEGER NOT NULL, is_default INTEGER NOT NULL, PRIMARY KEY(workspace_id,name));
+CREATE TABLE rag_options (workspace_id INTEGER NOT NULL REFERENCES workspaces, name TEXT NOT NULL, position INTEGER NOT NULL, color TEXT, description TEXT, get_to_green INTEGER NOT NULL, is_default INTEGER NOT NULL, not_tracked INTEGER NOT NULL DEFAULT 0 CHECK(not_tracked IN(0,1)), PRIMARY KEY(workspace_id,name));
 CREATE TABLE streams (id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces, name TEXT NOT NULL, lead TEXT, trend TEXT, UNIQUE(workspace_id,id));
 CREATE UNIQUE INDEX ux_stream ON streams(workspace_id, lower(name));
 CREATE TABLE items (id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces, ref TEXT, title TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN('top','milestone','task','summary')), description TEXT, stream_id INTEGER, substream TEXT, owner TEXT,

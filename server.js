@@ -53,7 +53,7 @@ const DATASETS = {
   },
   '/api/statuses': {
     file: path.join(DATA_DIR, 'statuses.csv'),
-    header: 'workspace_id,position,name,color,description,get_to_green,is_default\n',
+    header: 'workspace_id,position,name,color,description,get_to_green,is_default,not_tracked\n',
   },
   '/api/milestones': {
     file: path.join(DATA_DIR, 'milestones.csv'),

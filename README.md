@@ -67,7 +67,7 @@ On a Windows App Service, IIS holds back the event stream, so pages fall back to
 
 - **environment**: a name for this copy of the app, e.g. *Test* or *UAT*. It shows as a coloured band across the top of every page (with the version), beside the app's name in the menu, and in the browser tab (`Dashboard · PLT — Tracker [Test]`), so a test instance is never mistaken for the live one. Leave it empty on the live instance. **environmentColor** (`#rrggbb`) changes the badge's colour from the default amber.
 
-- **ganttView**: which items the Gantt chart shows when it opens, for workspaces that don't choose for themselves: `all` (the default), `milestones` or `tasks` (`top` shows top level only). Each workspace can choose its own in **Workspace settings → Details → Gantt opens on**, which wins over this. It sets the chart's **Type** filter, which anyone can still change; **Clear** goes back to it. A different Type shows as a filter, and is kept in the page's address (`type=all` for All).
+- **ganttView**: which items the Gantt chart shows when it opens, for workspaces that don't choose for themselves: `all` (the default), `milestones` or `tasks` (`top` shows top level only). Each workspace can choose its own in **Workspace settings → Details → Gantt opens on**, which wins over this. It sets the chart's **Type** filter, which anyone can still change; **Clear** goes back to it. A different Type shows as a filter. Filters set by clicking through from a dashboard figure, a RAG count or a link to an item are dropped when you leave the plan. It isn't kept in the page's address, so reloading goes back to this setting; a **Copy link** link carries it (`type=all` for All).
 
 Since `config.json` travels with the code, an instance can set these itself instead: the `APP_ENVIRONMENT` environment variable overrides `environment` (and `APP_ENVIRONMENT_COLOR` the colour). The app's **version** (from `package.json`, or `APP_VERSION` if the deployment sets one, e.g. a build number or commit) is shown in the band and at the foot of the menu.
 
@@ -83,7 +83,7 @@ Everything belongs to a **workspace**. The left-hand menu is in three groups: **
 
 ### Links
 
-The address bar says where you are, so a view can be bookmarked or sent to someone: the workspace, the view and, on the plan, its search and filters (e.g. `#/ws/1/gantt?stream=Delivery&stream=Design&rag=Red,Amber&late=1`, one `stream` per stream; `crit=1` is the critical path filter). **Export → Copy link** on the plan copies it. Addresses from before the pages were renamed (`#/overview`, `#/ws/1/editor`) still work. Adding `&item=12` opens the chart on item 12.
+The address bar says where you are, so a view can be bookmarked or sent to someone: the workspace, the view and, on the plan, its search and filters (e.g. `#/ws/1/gantt?stream=Delivery&stream=Design&rag=Red,Amber&late=1`, one `stream` per stream; `crit=1` is the critical path filter). **Export → Copy link** on the plan copies it, along with the Type filter, which the address bar leaves out. Addresses from before the pages were renamed (`#/overview`, `#/ws/1/editor`) still work. Adding `&item=12` opens the chart on item 12.
 
 ### Undo
 
@@ -244,13 +244,14 @@ A series' `cadence` is *Weekly*, *Fortnightly* or *Monthly* (blank for none) and
 - **Name** and **Meaning**: shown in the **Gantt key** as “Name — meaning”
 - **Get to green plan**: reports at this status must include one
 - **Default**: the status new items start at
+- **Not tracked**: for items you don't want chased. At such a status an item is never flagged overdue or late to start, has no report due, needs no get to green plan and is left out of the RAG overview counts. Name the status whatever you like
 
 Reorder statuses with ↑ ↓, or Alt+↑ / Alt+↓ while typing in a row (the order is used in the key, the RAG buttons and when sorting by RAG), **+ Add status**, remove one with ✕, or **Reset to the standard RAG**. Renaming a status renames it on every item, report, weekly update and dependency in the workspace. Removing a status that's in use asks which status to move them to. A key preview shows the result before you save, and the workspace's own RAG is chosen from the same list.
 
 RAG options are stored in [statuses.csv](statuses.csv), created the first time a workspace changes them. Workspaces without rows there use the standard five:
 
 ```
-workspace_id,position,name,color,description,get_to_green,is_default
+workspace_id,position,name,color,description,get_to_green,is_default,not_tracked
 ```
 
 Deleting a workspace also deletes its items, reports, weekly updates, register entries, streams and comments: **Delete workspace** first asks, listing what goes with it, and the message afterwards offers **Undo**. There must always be at least one workspace.
@@ -292,7 +293,7 @@ Changing an item's end date in the **Items** screen shifts everything downstream
 
 RAG and dates change far more often than anything else, so they are the quickest to update:
 
-- **Plan**: drag an item to move it, or drag either end of a task's bar to change its start or end (see **Plan** below). Or click (or right-click) an item to open the quick update panel, which opens beside it. Change its RAG, switch it between milestone and task, or change its dates, then **Save** (or Enter) — nothing changes until you do, and **Cancel** / Esc throws the changes away. Switching the type back and forth keeps both dates, and moving a milestone's date keeps the task's length if you switch back. Clicking away with unsaved changes gives the panel a nudge instead of losing them. The panel says how many dependent items will move. From there you can also write a *New report…*, see its *Reports* and *Date log*, or *Edit details…* for everything else.
+- **Plan**: right-click an empty spot to add a milestone or task there, in that stream and sub-stream, on the day under the pointer (a task starts a week long; on the stream names the date is today). Drag an item to move it, or drag either end of a task's bar to change its start or end (see **Plan** below). Or click (or right-click) an item to open the quick update panel, which opens beside it. Change its RAG, switch it between milestone and task, or change its dates, then **Save** (or Enter) — nothing changes until you do, and **Cancel** / Esc throws the changes away. Switching the type back and forth keeps both dates, and moving a milestone's date keeps the task's length if you switch back. Clicking away with unsaved changes gives the panel a nudge instead of losing them. The panel says how many dependent items will move. From there you can also write a *New report…*, see its *Reports* and *Date log*, or *Edit details…* for everything else.
 - **Items → Quick update** (the default view): ref, title, type, owner, RAG and dates, all editable. The current RAG shows as a pill and the others as dots (hover for the name): click one to set it, or edit any cell. An end date in red means the item is overdue. Switch to **All fields** for streams, links and so on.
 - The quick update panel on the chart also has a **Type** switch.
 

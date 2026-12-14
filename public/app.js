@@ -20,8 +20,8 @@
 
 /* ---- RAG options ---- */
 // Each workspace has its own list of RAG statuses (statuses.csv): a name, a colour, what it
-// means, whether a report at that status needs a get to green plan, and which one new items
-// start at. Workspaces without their own list use DEFAULT_STATUSES. Items and reports store
+// means, whether a report at that status needs a get to green plan, which one new items start
+// at, and whether it's "not tracked" (no overdue, late start, report due or RAG overview for it). Workspaces without their own list use DEFAULT_STATUSES. Items and reports store
 // the status name. STATUS / STATUSES / OFF_TRACK describe the workspace being viewed.
 const DEFAULT_STATUSES = [
   { name: 'Green', color: '#16a34a', description: 'on track', get_to_green: false, is_default: false },
@@ -38,7 +38,7 @@ const PRESET_PALETTES = {
   '#1f6fb2': { light: '#5b9bd5', dark: '#134a7a', text: '#ffffff' },
   '#a8a69c': { light: '#cccabc', dark: '#5a5d5c', text: '#262626' },
 };
-const STATUS_COLUMNS = ['workspace_id', 'position', 'name', 'color', 'description', 'get_to_green', 'is_default'];
+const STATUS_COLUMNS = ['workspace_id', 'position', 'name', 'color', 'description', 'get_to_green', 'is_default', 'not_tracked'];
 
 function mixHex(hex, target, t) {
   const a = hex.match(/\w\w/g).map(x => parseInt(x, 16)), b = target.match(/\w\w/g).map(x => parseInt(x, 16));
@@ -66,7 +66,7 @@ function ragOf(workspaceId) {
     list,
     names: list.map(s => s.name),
     map: Object.fromEntries(list.map(s => [s.name, paletteOf(s.color)])),
-    offTrack: list.filter(s => s.get_to_green).map(s => s.name),
+    offTrack: list.filter(s => s.get_to_green && !s.not_tracked).map(s => s.name),
     def: (list.find(s => s.is_default) || list.at(-1)).name,
   };
 }
@@ -391,7 +391,7 @@ function rowsToStatuses(rows) {
   return rows.slice(1).map(r => {
     const o = {};
     for (const k of STATUS_COLUMNS) o[k] = (r[colIndex(header, k)] ?? '').trim();
-    return { ...o, position: +o.position || 0, color: paletteOf(o.color).base, get_to_green: yes(o.get_to_green), is_default: yes(o.is_default) };
+    return { ...o, position: +o.position || 0, color: paletteOf(o.color).base, get_to_green: yes(o.get_to_green), is_default: yes(o.is_default), not_tracked: yes(o.not_tracked) };
   }).filter(s => s.workspace_id && s.name);
 }
 function statusesToCSV(statuses) {
@@ -1255,11 +1255,14 @@ function isDoneStatus(name, workspaceId = state.workspaceId) {
   return [name, st?.description].some(v => /^\s*(complete|completed|done)\s*$/i.test(v || ''));
 }
 
+// Whether a RAG status is marked Not tracked: nothing is said about the RAG or dates of whatever is at it.
+const isNotTracked = (name, workspaceId = state.workspaceId) => !!statusesFor(workspaceId).find(s => s.name === name)?.not_tracked;
+
 // Overdue: its end date has passed and it isn't at a done status. A late start is a task whose
 // start has passed while it's still at the workspace's default (not started) status.
 const todayISO = () => fmtISO(new Date());
-const isLate = (m) => !!m.end && m.end < todayISO() && !isDoneStatus(m.status, m.workspace_id);
-const isLateStart = (m) => isTask(m) && !isLate(m) && !!m.start && m.start < todayISO() && m.status === ragOf(m.workspace_id).def;
+const isLate = (m) => !!m.end && m.end < todayISO() && !isDoneStatus(m.status, m.workspace_id) && !isNotTracked(m.status, m.workspace_id);
+const isLateStart = (m) => isTask(m) && !isLate(m) && !!m.start && m.start < todayISO() && m.status === ragOf(m.workspace_id).def && !isNotTracked(m.status, m.workspace_id);
 const daysText = (n) => `${n} day${n === 1 ? '' : 's'}`;
 const lateText = (m) => `Overdue by ${daysText(daysBetween(m.end, todayISO()))}`;
 const lateStartText = (m) => `Should have started ${daysText(daysBetween(m.start, todayISO()))} ago`;
@@ -2451,9 +2454,9 @@ function outlineOrder(list, oneEach) {
   return out;
 }
 
-// The worst status among items: off track first, then anything still open, then done.
+// The worst status among items: off track first, then anything still open, then done, then not tracked.
 function worstStatus(items) {
-  const rank = (st) => OFF_TRACK.includes(st) ? 3 + OFF_TRACK.indexOf(st) : isDoneStatus(st) ? 0 : 1;
+  const rank = (st) => isNotTracked(st) ? -1 : OFF_TRACK.includes(st) ? 3 + OFF_TRACK.indexOf(st) : isDoneStatus(st) ? 0 : 1;
   return items.reduce((a, m) => (rank(m.status) > rank(a) ? m.status : a), items[0].status);
 }
 
@@ -2503,6 +2506,9 @@ function drawLink(svg, a, b, rollup, rm, clash = false, crit = false) {
     'marker-end': `url(#arrow-${rollup ? 'roll' : 'dep'})`,
   }));
 }
+
+// Where the last drawing put things, so a right-click on empty chart knows its stream and date.
+let ganttLayout = { headerH: 0, labelW: 0, bands: [] };
 
 function renderGantt() {
   const container = document.getElementById('gantt-container');
@@ -2640,6 +2646,8 @@ function renderGantt() {
     col.appendChild(svgEl('line', { x1: 0, y1: y + stream.h, x2: LABEL_W, y2: y + stream.h, stroke: G.line, 'stroke-width': 1 }));
     y += stream.h;
   });
+
+  ganttLayout = { headerH, labelW: LABEL_W, bands: streams.flatMap(l => l.subs.map(sub => ({ stream_id: l.id, substream: l.collapsed ? '' : sub.name, y: sub._y, h: sub.h }))) };
 
   // vertical separator between labels and chart
   col.appendChild(svgEl('line', { x1: LABEL_W, y1: 0, x2: LABEL_W, y2: height, stroke: G.strong, 'stroke-width': 1 }));
@@ -2918,6 +2926,44 @@ function renderGantt() {
   if (ganttSel.size) markGanttSel();
   markRecentMoved(svg);
   focusLinks(null); // keep a pinned item's chain picked out
+}
+
+/* ---- adding on the chart ---- */
+// Right-click an empty part of the chart to add an item there: in that stream and sub-stream, on
+// the day under the pointer (today, on the stream names). A new task starts a week long.
+function openGanttAddMenu(e) {
+  const gc = document.getElementById('gantt-container');
+  const svg = e.target.closest('svg');
+  if (!svg || e.target.closest('.summary-toggle, .gantt-col-grip')) return;
+  const view = gc.getBoundingClientRect(), box = svg.getBoundingClientRect();
+  if (e.clientY - view.top < ganttLayout.headerH) return; // the dates along the top stay put while scrolling
+  e.preventDefault();
+  const quick = document.getElementById('quick');
+  if (quick && !quick.hidden && quickDirty()) return; // it's nudging for a Save or Cancel
+  hideQuick();
+  hideTip();
+  const onNames = e.clientX - view.left < ganttLayout.labelW; // pinned, so measured on screen
+  const date = onNames ? fmtISO(new Date())
+    : addDays(fmtISO(state.rangeStart), Math.max(0, Math.floor((e.clientX - box.left - ganttLayout.labelW) / state.pxPerDay)));
+  const y = e.clientY - box.top;
+  const band = ganttLayout.bands.find(b => y >= b.y && y < b.y + b.h);
+  const where = band ? [streamName(band.stream_id), band.substream].filter(Boolean).join(' › ') : '';
+  const el = newPop('tp-menu');
+  tablePop = { el }; // closes like the grid's menus: a click elsewhere, or Esc
+  el.innerHTML = `${where ? `<div class="tp-head">${escAttr(where)}</div>` : ''}
+    <button type="button" class="tp-item" data-add="milestone"><span class="tp-ic">◆</span>Add ${escAttr(T.milestone)} on ${fmtNice(date)}</button>
+    <button type="button" class="tp-item" data-add="task"><span class="tp-ic">▬</span>Add ${escAttr(T.task)} from ${fmtNice(date)}</button>`;
+  el.addEventListener('click', (ev) => {
+    const type = ev.target.closest('[data-add]')?.dataset.add;
+    if (!type) return;
+    closeTablePop();
+    openEditDialog(null, null, null, {
+      type, start: date, end: type === 'task' ? addDays(date, 6) : date,
+      ...(band && { stream_id: band.stream_id, substream: band.substream }),
+    });
+  });
+  placePop(el, e.clientX, e.clientY);
+  el.querySelector('[data-add]').focus({ preventScroll: true });
 }
 
 /* ---- dragging on the chart ---- */
@@ -3234,7 +3280,12 @@ function ganttMatches(m) {
     && (!q || [m.ref, m.title, m.description, m.key_results, m.metric_measures, m.owner, streamName(m.stream_id), m.substream].join(' ').toLowerCase().includes(q));
 }
 
+// Set while the chart shows what a click elsewhere asked for (a dashboard figure, a RAG count, an
+// item the filters hid): leaving the Plan then goes back to the default view.
+let ganttDrilled = false;
+
 function clearGanttFilters() {
+  ganttDrilled = false;
   Object.assign(ganttFilter, { q: '', streams: [], subs: [], owner: '', type: ganttDefaultType(), rag: [], late: false, crit: false, twin: false });
   document.getElementById('gf-stream-q').value = '';
 }
@@ -3653,8 +3704,8 @@ const itemLinks = (m) => Object.entries({ GitLab: 'gitlab_url', 'Use case': 'use
 
 // With `copy` (and no m), a new item starts as a copy of that one: Duplicate on the chart.
 // With `under`, a new item starts as a child of that one (indented under it if it's a summary, else
-// rolling up to it), a task by default.
-function openEditDialog(m, copy, under) {
+// rolling up to it), a task by default. `at` fills in a new item's type, dates and stream.
+function openEditDialog(m, copy, under, at) {
   hideTip();
   editing = m;
   editOpened = m && structuredClone(m);
@@ -3668,6 +3719,7 @@ function openEditDialog(m, copy, under) {
   }) || (copy && { ...copy, ref: '', title: `${copy.title} (copy)`, deps: [...copy.deps], twin_id: '' }) || {
     ref: '', title: '', description: '', stream_id: last?.stream_id || workspaceStreams()[0]?.id || '', substream: '', owner: '', gitlab_url: '', use_case_url: '', key_results: '', metric_measures: '',
     type: 'milestone', start: today, end: today, status: DEFAULT_STATUS, deps: [], summary_id: '',
+    ...at,
   };
   edFeeds = !m && under && !isSummary(under) ? under : null;
   f.type.innerHTML = typeOptions(v.type);
@@ -3936,13 +3988,15 @@ async function submitEditDialog(e) {
   document.getElementById('edit-dialog').close();
   if (res.moved.length) flashMoved([m.id, ...res.moved]);
   growRangeTo([m.id, ...res.moved]);
+  const onPlan = !editing && isShown('gantt');
+  if (onPlan && collapsedStreams().has(m.stream_id)) toggleStream(m.stream_id, false); // show what was just added
   rerenderCurrentView();
   if (isShown('editor')) { // redraw the Items grid so saving can't copy its old values back; a new item goes at the bottom
     if (!editing && m.summary_id && grid.tree) renderEditor([m.id]); // a child goes in under its summary
     else refreshEditor(editing ? [] : [m.id]);
     if (!editing) document.querySelector(`#editor-body tr[data-id="${m.id}"]`)?.scrollIntoView({ block: 'nearest' });
   }
-  const note = [editing ? `${itemLabel(m)} saved` : `Added ${fullLabel(m)}`, movedMessage(m, res.moved)].filter(Boolean).join(' · ');
+  const note = [editing ? `${itemLabel(m)} saved` : `Added ${fullLabel(m)}`, movedMessage(m, res.moved), onPlan && !ganttMatches(m) && 'hidden by the current filters'].filter(Boolean).join(' · ');
   offerUndo(snap, note);
   await saveData(movedMessage(m, res.moved), editing ? 'Edit dialog' : 'New item dialog');
 }
@@ -6504,7 +6558,7 @@ function reportsDue(items = state.items) {
   const today = todayISO();
   const out = [];
   for (const m of items) {
-    if (isDoneStatus(m.status, m.workspace_id)) continue;
+    if (isDoneStatus(m.status, m.workspace_id) || isNotTracked(m.status, m.workspace_id)) continue;
     const reps = reportsFor(m.id);
     const last = reps[0];
     if (!last && !(m.start && m.start <= today)) continue; // not started and never reported on
@@ -8156,6 +8210,7 @@ function workspaceStats(p) {
 // the rest (Green, or any other on-track status) count as Green, so the five add up to the total.
 const MS_BUCKETS = [['notStarted', 'Not started'], ['green', 'Green'], ['redAmber', 'Red/Amber'], ['closed', 'Closed'], ['total', 'Total']];
 function msBucket(status, workspaceId, rg = ragOf(workspaceId)) {
+  if (isNotTracked(status, workspaceId)) return null; // counted nowhere
   if (isDoneStatus(status, workspaceId)) return 'closed';
   if (rg.offTrack.includes(status)) return 'redAmber';
   if (status === rg.def || /^not\s*started$/i.test(status)) return 'notStarted';
@@ -8166,8 +8221,10 @@ function milestoneOverview(workspaceId, stream = null) { // stream: only that st
   const out = { notStarted: 0, green: 0, redAmber: 0, closed: 0, total: 0 };
   for (const m of allItems()) {
     if (m.workspace_id !== workspaceId || isTask(m) || (stream != null && m.stream_id !== stream)) continue;
+    const bucket = msBucket(m.status, workspaceId, rg);
+    if (!bucket) continue;
     out.total++;
-    out[msBucket(m.status, workspaceId, rg)]++;
+    out[bucket]++;
   }
   return out;
 }
@@ -8178,7 +8235,9 @@ async function openBucket(workspaceId, bucket, stream = '') {
   clearGanttFilters();
   ganttFilter.type = 'milestone';
   ganttFilter.streams = stream ? [stream] : [];
-  if (bucket !== 'total') ganttFilter.rag = STATUSES.filter(st => msBucket(st, workspaceId) === bucket);
+  const shown = STATUSES.filter(st => bucket === 'total' ? !isNotTracked(st, workspaceId) : msBucket(st, workspaceId) === bucket);
+  if (bucket !== 'total' || shown.length < STATUSES.length) ganttFilter.rag = shown;
+  ganttDrilled = true;
   renderGantt();
 }
 
@@ -8313,7 +8372,7 @@ function loadPgStatuses(p) {
   pgStatusesOpened = statusesFor(p?.id);
   pgStatuses = statusesFor(p?.id).map(st => ({
     orig: p ? st.name : null, name: st.name, color: st.color, description: st.description,
-    get_to_green: st.get_to_green, is_default: st.is_default, used: used[st.name] || 0, deleted: false, replace: null,
+    get_to_green: st.get_to_green, is_default: st.is_default, not_tracked: !!st.not_tracked, used: used[st.name] || 0, deleted: false, replace: null,
   }));
   // A status the workspace is using but isn't in its list: offer to keep it by adding it.
   pgStatusesSelected = pgStatuses.find(r => r.name === (p?.status ?? DEFAULT_STATUSES.find(d => d.is_default).name)) || null;
@@ -8332,7 +8391,7 @@ function renderPgStatuses() {
     <tr class="pg-deleted" data-idx="${i}">
       <td></td>
       <td><i class="pg-swatch" style="background:${r.color}"></i></td>
-      <td colspan="4"><s>${escAttr(r.orig)}</s> is used ${r.used} time${r.used > 1 ? 's' : ''} — move those items, reports, weekly updates and dependencies to
+      <td colspan="5"><s>${escAttr(r.orig)}</s> is used ${r.used} time${r.used > 1 ? 's' : ''} — move those items, reports, weekly updates and dependencies to
         <select data-replace="${i}">${active.map(a => `<option value="${pgStatuses.indexOf(a)}" ${a === r.replace ? 'selected' : ''}>${escAttr(a.name || '(unnamed)')}</option>`).join('')}</select></td>
       <td><button type="button" class="link-btn" data-undo="${i}">Undo</button></td>
     </tr>` : `
@@ -8344,7 +8403,8 @@ function renderPgStatuses() {
       <td><input type="color" data-f="color" value="${r.color}" title="Colour" /></td>
       <td><input data-f="name" value="${escAttr(r.name)}" placeholder="e.g. Green" />${usedText(r.used)}</td>
       <td><input data-f="description" value="${escAttr(r.description)}" placeholder="e.g. on track" /></td>
-      <td class="c"><input type="checkbox" data-f="get_to_green" ${r.get_to_green ? 'checked' : ''} /></td>
+      <td class="c"><input type="checkbox" data-f="get_to_green" ${r.get_to_green ? 'checked' : ''} ${r.not_tracked ? 'disabled title="Not tracked, so no get to green plan is asked for"' : ''} /></td>
+      <td class="c"><input type="checkbox" data-f="not_tracked" ${r.not_tracked ? 'checked' : ''} aria-label="Not tracked" /></td>
       <td class="c"><input type="radio" name="pg-default" data-f="is_default" ${r.is_default ? 'checked' : ''} /></td>
       <td><button type="button" class="btn-del" data-remove="${i}" title="Remove this status" ${active.length < 2 ? 'disabled' : ''}>✕</button></td>
     </tr>`).join('');
@@ -8377,6 +8437,10 @@ function onPgStatusesInput(e) {
   const r = pgStatuses[+row.dataset.idx];
   if (f === 'is_default') pgStatuses.forEach(x => { x.is_default = x === r; });
   else r[f] = t.type === 'checkbox' ? t.checked : t.value;
+  if (f === 'not_tracked') { // it switches the get to green box off
+    if (r.not_tracked) r.get_to_green = false;
+    return renderPgStatuses();
+  }
   updatePgStatusPreview();
 }
 
@@ -8424,7 +8488,7 @@ function movePgStatus(i, j, focusSel) {
 function addPgStatus() {
   const used = new Set(pgStatuses.map(r => r.color));
   const color = ['#7c3aed', '#0d9488', '#db2777', '#65a30d', '#0891b2', '#ea580c'].find(c => !used.has(c)) || '#7a7870';
-  pgStatuses.push({ orig: null, name: '', color, description: '', get_to_green: false, is_default: false, used: 0, deleted: false, replace: null });
+  pgStatuses.push({ orig: null, name: '', color, description: '', get_to_green: false, is_default: false, not_tracked: false, used: 0, deleted: false, replace: null });
   renderPgStatuses();
   document.querySelector(`#pg-statuses [data-idx="${pgStatuses.length - 1}"] [data-f="name"]`)?.focus();
 }
@@ -8491,9 +8555,9 @@ function applyPgStatuses(workspaceId) {
   for (const r of state.raid) if (renamed(r, 'rag')) raid = true;
   const next = active.map((r, i) => ({
     workspace_id: workspaceId, position: i + 1, name: r.name, color: r.color, description: r.description.trim(),
-    get_to_green: !!r.get_to_green, is_default: !!r.is_default,
+    get_to_green: !!r.get_to_green, is_default: !!r.is_default, not_tracked: !!r.not_tracked,
   }));
-  const key = (l) => JSON.stringify(l.map(s => [s.name, s.color, s.description, !!s.get_to_green, !!s.is_default]));
+  const key = (l) => JSON.stringify(l.map(s => [s.name, s.color, s.description, !!s.get_to_green, !!s.is_default, !!s.not_tracked]));
   // Changed in the dialog (not just different from now: someone else may have changed it since it opened)
   const listChanged = key(next) !== key(pgStatusesOpened) && key(next) !== key(statusesFor(workspaceId));
   if (listChanged) {
@@ -9269,7 +9333,7 @@ function dashSlip(items) {
 
 // The milestones month by month, by where they stand, around today.
 function dashMonths(items, rg) {
-  const ms = items.filter(m => !isTask(m) && m.end);
+  const ms = items.filter(m => !isTask(m) && m.end && !isNotTracked(m.status));
   if (!ms.length) return null;
   const monthOf = (iso) => iso.slice(0, 7);
   const months = [...new Set(ms.map(m => monthOf(m.end)))].sort();
@@ -9393,6 +9457,7 @@ async function dashGo(go) {
     case 'gantt':
       clearGanttFilters();
       Object.assign(ganttFilter, { streams: go.stream ? [go.stream] : [], owner: go.owner || '', type: go.type || '', rag: go.rag || [], late: !!go.late, twin: !!go.twin });
+      ganttDrilled = true;
       return switchView('gantt');
     case 'item': return showItemOnGantt(go.id);
     case 'raid': {
@@ -9740,7 +9805,7 @@ function nextRaidRef(workspaceId, kind) {
 
 const raidOf = (workspaceId = state.workspaceId) => state.raid.filter(r => r.workspace_id === workspaceId);
 const isClosed = (r) => r.status === raidDone(r.kind, r.workspace_id);
-const raidOverdue = (r) => !isClosed(r) && r.due && r.due < fmtISO(new Date());
+const raidOverdue = (r) => !isClosed(r) && r.due && r.due < fmtISO(new Date()) && !isNotTracked(r.rag, r.workspace_id);
 // Entries linked to an item (directly) or a stream.
 const raidLinkedTo = (link) => raidOf().filter(r => r.links.includes(link));
 // An entry's notes, newest first.
@@ -11416,8 +11481,11 @@ function showItemOnGantt(id) {
   const m = itemById(id);
   if (!m) return;
   switchView('gantt');
-  if (!ganttMatches(m)) clearGanttFilters();
-  if (!ganttMatches(m)) ganttFilter.type = ''; // the default view leaves out its type
+  if (!ganttMatches(m)) {
+    clearGanttFilters();
+    if (!ganttMatches(m)) ganttFilter.type = ''; // the default view leaves out its type
+    ganttDrilled = true;
+  }
   if (collapsedStreams().has(m.stream_id)) toggleStream(m.stream_id, false);
   const d = parseDate(m.start), e = parseDate(m.end);
   if (d < state.rangeStart || e > state.rangeEnd) { autoRange(); }
@@ -14116,8 +14184,9 @@ function readHash() {
     meeting: m[2] === 'meetings' ? q.get('m') || '' : '', tab: m[2] === 'meetings' && q.get('tab') === 'actions' ? 'actions' : '' };
 }
 
-function writeHash() {
-  if (!routeReady) return;
+// The address bar leaves the Gantt's Type out, so a reload opens on the default (ganttDefaultType);
+// only Copy link carries it.
+function viewHash(withType = false) {
   const view = currentView();
   const name = ROUTE_NAMES[view] || view;
   let h = APP_VIEWS.includes(view) ? `#/${name}` : `#/ws/${encodeURIComponent(state.workspaceId)}/${name}`;
@@ -14127,7 +14196,7 @@ function writeHash() {
     for (const id of f.streams) q.append('stream', streamName(id) || id);
     for (const k of f.subs) { const { stream, sub } = subOfKey(k); q.append('sub', `${streamName(stream) || stream}|${sub}`); }
     if (f.owner) q.set('owner', f.owner);
-    if (f.type !== ganttDefaultType()) q.set('type', f.type || 'all');
+    if (withType && f.type !== ganttDefaultType()) q.set('type', f.type || 'all');
     if (f.rag.length) q.set('rag', f.rag.join(','));
     if (f.late) q.set('late', '1');
     if (f.crit) q.set('crit', '1');
@@ -14138,6 +14207,12 @@ function writeHash() {
     if (mtMode === 'actions') h += '?tab=actions';
     else if (mtSelId && meetingById(mtSelId)) h += `?m=${encodeURIComponent(mtSelId)}`;
   }
+  return h;
+}
+
+function writeHash() {
+  if (!routeReady) return;
+  const h = viewHash();
   lastHash = h; // remembered even when the address already says so, or the next typed address could be mistaken for ours
   if (h === location.hash) return;
   history.replaceState(null, '', h);
@@ -14166,9 +14241,13 @@ async function followHash() {
 }
 
 async function copyLink() {
-  writeHash();
-  try { await navigator.clipboard.writeText(location.href); showToast('Link copied — it opens this view with the same filters'); }
-  catch { showToast('Couldn’t copy the link — copy it from the address bar'); }
+  const url = new URL(viewHash(true), location.href).href;
+  try { await navigator.clipboard.writeText(url); showToast('Link copied — it opens this view with the same filters'); }
+  catch {
+    lastHash = new URL(url).hash;
+    history.replaceState(null, '', url); // the whole link, for copying by hand
+    showToast('Couldn’t copy the link — copy it from the address bar');
+  }
 }
 
 /* ================= PNG of a page ================= */
@@ -14296,6 +14375,7 @@ function switchView(view) {
   if (view !== 'reports' && isShown('reports') && !leavePaneEdit()) return;
   hideQuick();
   if (document.getElementById('palette').open) document.getElementById('palette').close();
+  if (view !== 'gantt' && ganttDrilled) clearGanttFilters();
   if (view !== 'editor') {
     syncEditorToState();
     // Clear the hidden table so a later sync can't overwrite edits made elsewhere.
@@ -14501,7 +14581,9 @@ function wireEvents() {
     // ⌘, Ctrl or Shift: add it to the selection (Ctrl-click on a Mac arrives as a right-click)
     if (m && (e.metaKey || e.ctrlKey || e.shiftKey)) { e.preventDefault(); hideQuick(); return toggleGanttSel(m.id); }
     if (m) showQuick(m, e);
+    else if (type === 'contextmenu') openGanttAddMenu(e);
   });
+  document.getElementById('gantt-scroll').addEventListener('scroll', () => { if (tablePop && !tablePop.t) closeTablePop(); });
 
   // edit dialog
   const dlg = document.getElementById('edit-dialog');
